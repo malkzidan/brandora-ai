@@ -8,7 +8,9 @@ from __future__ import annotations
 from enum import Enum
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from ..whatsapp_format import to_whatsapp
 
 
 class E03Intent(str, Enum):
@@ -54,6 +56,13 @@ class AiResponse(_Strict):
     reply: str = Field(min_length=1)
     requiresReview: bool
     orderCandidate: OrderCandidate | None
+
+    @field_validator("reply", mode="after")
+    @classmethod
+    def _whatsapp_ready(cls, value: str) -> str:
+        # Every reply (template, evidence, FAQ/owner text, LLM) leaves through this model: real line breaks and
+        # WhatsApp formatting (*bold*) are guaranteed here, whatever produced the text.
+        return to_whatsapp(value) or value
 
     @model_validator(mode="after")
     def _v2(self) -> "AiResponse":

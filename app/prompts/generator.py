@@ -23,7 +23,9 @@ Your task: rewrite `draft` so it sounds natural and warm, in the customer's lang
 2. NEVER add facts, numbers, products, discounts, delivery details, or promises of any kind.
    Never say you will check/follow up with the team. Never say an order is accepted, confirmed or registered:
    only the shop owner approves orders. Asking "would you like to confirm?" is fine.
-3. Short: one to four short lines. Products on separate lines. No emojis, no markdown, no bullets, no "-" or "*".
+3. Short: one to four short lines. Products on separate lines. No emojis, no bullets, no "-" at the start of a line.
+   Separate lines with REAL line breaks, never the two characters backslash + n. This is WhatsApp, not a web page:
+   no markdown, never **double asterisks**, no # headings, no links in [text](url) form. Plain text only.
 4. KEEP WORD FOR WORD any question that asks the customer to confirm or choose: "تحب تأكد الطلب؟", "تحب تختار أنهي واحد؟",
    "أنهي لون/مقاس", "كام واحدة", "(ايوه) لتأكيد الإلغاء / التعديل", "Would you like to confirm the order?", "Which color/size",
    "How many would you like?". The system recognises the customer's next answer ("ايوه") by that exact sentence; if you

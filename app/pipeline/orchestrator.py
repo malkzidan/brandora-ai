@@ -26,6 +26,7 @@ from .context import Ctx, build_context
 from .execution import ExecutionResult, Trace
 from .guard import check_reply
 from .planner import Planner
+from ..whatsapp_format import fix_line_breaks
 
 logger = logging.getLogger("brandora.pipeline")
 
@@ -179,6 +180,7 @@ class Orchestrator:
             logger.warning("generator unavailable (%s); using the verified template", exc.reason)
             trace.guard_violations = [f"generator unavailable: {exc.reason}"]
             return plan.reply
+        text = fix_line_breaks(text)   # literal \\n -> real newline; markdown is still rejected by the guard below
         problems = check_reply(text, plan, ctx.language)
         if problems:
             logger.warning("generated reply rejected %s; using the verified template", problems)
