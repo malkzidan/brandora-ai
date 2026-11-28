@@ -73,3 +73,4 @@ class AiResponse(_Strict):
         if self.orderCandidate and self.orderCandidate.reviewReasons and not self.requiresReview:
             raise ValueError("requiresReview must be true when reviewReasons is not empty")
         return self
+

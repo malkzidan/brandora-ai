@@ -24,6 +24,12 @@ def draft_action(text):
         return 'abandon'
     if re.fullmatch(r"(?:please )?(?:never ?mind|forget (?:the )?purchase|(?:i )?do not want to buy)|(?:انا )?(?:خلاص )?مش (?:عايز|عايزه|عاوز|عاوزه) اشتري(?: خلاص)?", text):
         return 'abandon'
+    # Confirmation is intentionally conservative: a confirmation token only
+    # applies when it is clearly directed at the currently presented order.
+    # The canonical contract still emits a read-only candidate; Backend remains
+    # responsible for any persisted order and owner-review decision.
+    if re.search(r"(?:^|\s)(?:yes|yeah|yep|ok|okay|confirm|confirmed|approve|تمام|ايوه|أيوه|اه|آه|موافق|اكدي|أكدي|اتفقنا|ماشي يلا ابعت|توكلنا على الله|توكلنا علي الله|زي الفل ابعت)(?:\s|$)", text):
+        return 'confirm'
     if re.search(r"\b(?:clear|remove) all (?:items|products)\b|امسح كل (?:المنتجات|العناصر)", text):
         return 'clear'
     if re.search(r"\b(?:remove|drop)\b|(?:امسح|شيل|احذف)", text):
@@ -90,6 +96,12 @@ class DraftCart:
         action = draft_action(text)
         if action in {'abandon', 'clear'}:
             self.items.clear(); self.labels.clear(); self.invalid = False
+            return action
+        # A confirmation refers to the already validated current draft. Do not
+        # send a confirmation-only turn back through catalog resolution: it has
+        # no new product name or variant for the planner to resolve.
+        if action == 'confirm':
+            self.invalid = not bool(self.items)
             return action
         if action == 'remove':
             target = self._target(text)
@@ -167,7 +179,11 @@ class DraftCart:
             discount = text[:500] if re.search(r'discount|خصم|تخفيض', normalize(text)) else None
             candidate = SuggestedOrder(items=list(self.items.values()), discountRequest=discount)
             payload['intent'] = E03Intent.PURCHASE_INTENT.value
-            if action in {'remove', 'discount'}:
+            if action == 'confirm':
+                payload['reply'] = ('تمام يا فندم، سجلت موافقتك على تفاصيل الطلب وهنبعتها للمراجعة النهائية من المتجر.'
+                                    if turn.understanding.meaning.language == 'ar' else
+                                    'Thanks, I recorded your confirmation and sent the order details for the store’s final review.')
+            elif action in {'remove', 'discount'}:
                 payload['reply'] = ('تم تحديث مسودة الاختيارات فقط؛ أي خصم يحتاج موافقة المالك ولم يتم تغيير سعر أو طلب فعلي.'
                                     if turn.understanding.meaning.language == 'ar' else
                                     'Only the draft selection is updated. Discounts need owner approval; no price or actual order was changed.')

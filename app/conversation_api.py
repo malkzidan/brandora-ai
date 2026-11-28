@@ -5,6 +5,9 @@ Only customer messages reconstruct selectors, using fresh scoped product reads.
 """
 from copy import deepcopy
 import hmac
+import re
+from dataclasses import replace
+from decimal import Decimal
 from typing import Literal
 
 from fastapi import HTTPException
@@ -21,6 +24,8 @@ from .nlu import is_pure_confirmation
 from .clients.backend_client import PRODUCT_TOOLS,CONVERSATION_TOOLS
 from .data.history import HistoryService,HistoryCoverage
 from .schemas.backend import Identifier, ExpectedScope, RetrievalOutcome, RetrievalStatus
+from .pipeline.order_manager import OrderManager
+from .schemas.order_draft import OrderDraft, OrderDraftItem, OrderStage
 
 
 class HistoryEntry(BaseModel):
@@ -109,6 +114,72 @@ def check_authorization(execution):
         raise HTTPException(403,"Backend authorization rejected")
 
 
+def _customer_slots(texts):
+    """Extract only customer-provided slots; catalog facts never come from text."""
+    slots = {"customerName": None, "customerPhone": None, "shippingAddress": None, "notes": None}
+    for text in texts:
+        phone = re.search(r"(?<!\d)(?:\+?20|0)1[0125]\d{8}(?!\d)", text.replace(" ", ""))
+        if phone:
+            slots["customerPhone"] = phone.group(0)
+        name = re.search(r"(?:my name is|i am|اسمي|انا اسمي)\s*[:：-]?\s*([\wء-ي]+(?:\s+[\wء-ي]+){0,3})", text, re.I)
+        if name:
+            slots["customerName"] = name.group(1).strip()
+        address = re.search(r"(?:address is|my address is|العنوان|عنواني)\s*[:：-]?\s*(.+)$", text, re.I)
+        if address and len(address.group(1).split()) >= 2:
+            slots["shippingAddress"] = address.group(1).strip()[:1000]
+        notes = re.search(r"(?:note|notes|ملحوظة|ملاحظات)\s*[:：-]?\s*(.+)$", text, re.I)
+        if notes:
+            slots["notes"] = notes.group(1).strip()[:500]
+    return slots
+
+
+def _draft_from_cart(cart, texts):
+    items = []
+    for item in cart.items.values():
+        product = cart.products.get(item.productId)
+        variant = next((v for v in getattr(product, "variants", ()) if v.id == item.variantId), None) if product else None
+        if product is None or variant is None or variant.effectivePrice is None:
+            return None
+        label = ", ".join(f"{key}: {value}" for key, value in variant.optionValues.items()) or str(variant.id)
+        items.append(OrderDraftItem(productId=product.id, variantId=variant.id, productName=product.name,
+                                    variantLabel=label, unitPrice=Decimal(str(variant.effectivePrice)),
+                                    quantity=item.quantity))
+    return OrderManager.collecting_or_confirming(OrderDraft(items=tuple(items), **_customer_slots(texts)))
+
+
+def _apply_checkout_state(turn, cart, customer_texts):
+    from .chat.suggestions import draft_action
+    draft = _draft_from_cart(cart, customer_texts)
+    if draft is None or not draft.items:
+        return turn
+    response = turn.response
+    confirmed_turn = draft_action(customer_texts[-1]) == "confirm" if customer_texts else False
+    slots = _customer_slots(customer_texts)
+    # Keep ordinary product search and legacy purchase proposals on the exact
+    # four-field wire contract. Expose checkout state only once the customer
+    # actually supplies checkout data or explicitly confirms the summary.
+    expose_draft = confirmed_turn or any(value is not None for value in slots.values())
+    if confirmed_turn and draft.stage == OrderStage.CONFIRMING:
+        confirmed, payload = OrderManager.confirm(draft)
+        response = response.model_copy(update={"orderDraft": confirmed if expose_draft else None,
+                                               "confirmedOrder": payload if expose_draft else None})
+    elif draft.stage == OrderStage.COLLECTING:
+        missing = OrderManager.missing(draft)
+        labels = {"customerName": "your name", "customerPhone": "your phone number", "shippingAddress": "your complete delivery address"}
+        needed = [labels[field] for field in missing if field in labels]
+        if needed:
+            suffix = "Please send " + ", ".join(needed[:2]) + "."
+            if len(needed) > 2:
+                suffix += ""
+            response = response.model_copy(update={"reply": response.reply + "\n" + suffix,
+                                                   "orderDraft": draft if expose_draft else None})
+    elif draft.stage == OrderStage.CONFIRMING:
+        summary = OrderManager.summary(draft)
+        response = response.model_copy(update={"reply": response.reply + "\nPlease confirm or tell me what you would like to change.",
+                                               "orderDraft": draft if expose_draft else None})
+    return replace(turn, execution=replace(turn.execution, response=response))
+
+
 async def execute_supplied_conversation(body,token,data,interpreter,responder,settings):
     scope=ExpectedScope(business_id=body.businessId,customer_id=body.customerId,conversation_id=body.conversationId)
     bounded=RequestProductData(data,scope,token)
@@ -147,6 +218,7 @@ async def execute_conversation(body,token,data,interpreter,responder,settings):
     requested_action=draft_action(body.message)
     contextual=needs_conversation_history(body.message)
     draft_safe=True
+    prior_customer_texts=[]
 
     async def run(text, session, message_id, *, historical=False, prepared_understanding=None):
         action=draft_action(text)
@@ -187,6 +259,7 @@ async def execute_conversation(body,token,data,interpreter,responder,settings):
             raise HTTPException(403,'Backend history authorization rejected')
         status=prepared.coverage.value
         if prepared.coverage==HistoryCoverage.COMPLETE:
+            prior_customer_texts = [row.content for row in prepared.messages if row.sender_type == 'CUSTOMER']
             from datetime import datetime
             draft=bounded.purchase_draft
             draft_safe=not bounded.has_purchase_draft or draft is not None
@@ -216,4 +289,6 @@ async def execute_conversation(body,token,data,interpreter,responder,settings):
     session=ChatSession(bounded,scope,interpreter,responder,initial_selection=replay.selection,repeat_current_price=True)
     turn=await run(body.message,session,body.messageId,prepared_understanding=clarify)
     check_authorization(turn.execution)
+    customer_texts = prior_customer_texts + [body.message]
+    turn = _apply_checkout_state(turn, cart, customer_texts)
     return turn,status

@@ -3,6 +3,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, model_validator, model_serializer
 from .backend import Identifier
 from .response import E03Intent
+from .order_draft import OrderDraft
 
 class SuggestedItem(BaseModel):
     model_config = ConfigDict(extra='forbid', frozen=True)
@@ -39,6 +40,17 @@ class CanonicalAiResponse(BaseModel):
     reply: StrictStr = Field(min_length=1, max_length=20000)
     requiresReview: StrictBool
     orderCandidate: SuggestedOrder | None
+    orderDraft: OrderDraft | None = None
+    confirmedOrder: dict[str, object] | None = None
+
+    @model_serializer(mode='wrap')
+    def wire(self, handler):
+        result = handler(self)
+        if self.orderDraft is None:
+            result.pop('orderDraft', None)
+        if self.confirmedOrder is None:
+            result.pop('confirmedOrder', None)
+        return result
 
     @model_validator(mode='after')
     def read_only(self):
