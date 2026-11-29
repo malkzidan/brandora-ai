@@ -4,10 +4,15 @@ Current canonical Backend settings/policies/FAQ and suggested-order integration:
 [implementation and exact wire contracts](docs/BACKEND_SETTINGS_ORDERS.md).
 Legacy E0-3 examples below describe the older independent response schema.
 
+Customer checkout now follows the [Backend-authoritative checkout contract](docs/CUSTOMER_CHECKOUT.md):
+persisted drafts, explicit customer confirmation and idempotent `PENDING_APPROVAL`
+orders that the owner can edit before approval.
 
-FastAPI service that answers WhatsApp customers in Egyptian Arabic. It is **read-only**:
-it never writes to the database, never calls WhatsApp and never creates orders
-(`orderCandidate` is always `null`; purchases are reported as `PURCHASE_INTENT`).
+
+FastAPI service that answers WhatsApp customers in Egyptian Arabic. It never
+writes directly to the database or calls WhatsApp. The canonical integration can
+request a validated pending order through the Backend; owner approval, stock
+changes and catalog writes remain Backend-owned. Legacy routes remain read-only.
 
 ```
 Backend (NestJS + Neon)  --POST /v2/ai/respond-->  AI  --POST /internal/ai/data-->  Backend

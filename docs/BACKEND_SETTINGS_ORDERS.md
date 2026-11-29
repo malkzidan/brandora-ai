@@ -151,3 +151,9 @@ within those limits require clarification; they are never silently truncated.
 No paid provider call, package installation, production data access, push or
 deployment is part of this implementation. Owner approval is still needed for
 any later publication/deployment; no secrets belong in Git or this guide.
+# Current customer checkout extension
+
+The owner-suggestion and business-info contracts below remain supported.
+The canonical route also supports [Backend-authoritative customer checkout](CUSTOMER_CHECKOUT.md):
+`orderDraft` history, persisted revisions/snapshots and a validated pending-order
+request. Checkout does not grant AI owner approval or inventory-write permissions.
