@@ -44,7 +44,8 @@ def conversation_acts(plan):
     if plan.requires_review or plan.resolution in {
             Resolution.SIMPLE_RESPONSE, Resolution.UNSUPPORTED, Resolution.UNAVAILABLE,
             Resolution.INVALID, Resolution.AUTHORIZATION_FAILED, Resolution.SCOPE_MISMATCH,
-            Resolution.BUSINESS_INFO} or not plan.products:
+            Resolution.BUSINESS_INFO, Resolution.CATALOG_LISTING, Resolution.OUT_OF_STOCK, Resolution.NO_MATCH_EXHAUSTED,
+            Resolution.NO_MATCH_PARTIAL} or not plan.products:
         return ()
     ar = plan.language == "ar"
     acts = []
@@ -96,8 +97,8 @@ def conversation_acts(plan):
         add("preference", "أقدر أقارن السعر والمخزون المسجل؛ اختيار اللون حسب ذوقك." if ar
             else "I can compare recorded prices and stock; the color preference is yours.")
         if len(matching) < 2:
-            add("comparison_incomplete", "مش قادر أتحقق من كل البدائل المطلوبة؛ ده مش دليل إنها مش موجودة." if ar
-                else "Not all requested alternatives could be verified; this doesn't prove they are absent.")
+            add("comparison_incomplete", "مش لاقي كل البدائل المطلوبة." if ar
+                else "I couldn't find all the requested alternatives.")
     if plan.intent == E03Intent.PURCHASE_INTENT:
         q = plan.requested_quantity
         add("purchase_provisional", (f"الكمية المطلوبة مبدئيًا: {q}. " if q is not None else "محتاج تحدد الكمية. ") +
@@ -110,9 +111,6 @@ def conversation_acts(plan):
     if plan.limitations or plan.missing_facts or len(matching) == 1:
         add("freshness", "دي بيانات مسجلة حاليًا؛ المخزون ممكن يتغير، ومفيش حجز." if ar
             else "These are current recorded observations; stock may change and nothing is reserved.")
-    if "variant_search_incomplete" in plan.limitations or "partial_catalog_not_globally_unique" in plan.limitations:
-        add("partial", "البحث محدود؛ ممكن يكون فيه اختيارات تانية ما ظهرتش." if ar
-            else "The search is bounded; other matches may not have been retrieved.")
     return tuple(acts)
 
 

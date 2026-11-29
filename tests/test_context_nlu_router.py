@@ -169,9 +169,9 @@ def test_hostility_detector():
     assert not is_hostile_text("الطلب اتأخر") and not is_hostile_text("دفعت وعايز اطلب") and not is_hostile_text("عايز تيشيرت")
 
 
-def test_every_intent_maps_to_e03_and_only_three_are_owner_review():
-    assert set(INTENT_TO_E03) == set(Intent) and len(list(Intent)) == 16
-    assert OWNER_REVIEW_INTENTS == {Intent.PAYMENT_DISPUTE, Intent.LEGAL_THREAT, Intent.CUSTOM_REQUEST}
+def test_every_intent_maps_to_e03_and_only_four_are_owner_review():
+    assert set(INTENT_TO_E03) == set(Intent) and len(list(Intent)) == 24
+    assert OWNER_REVIEW_INTENTS == {Intent.PAYMENT_DISPUTE, Intent.LEGAL_THREAT, Intent.CUSTOM_REQUEST, Intent.HUMAN_HANDOFF}
 
 
 # ================================================================= Router prompt

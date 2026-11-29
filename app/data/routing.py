@@ -5,11 +5,26 @@ one place. This does not change the live RulesRouter or Gemini Router.
 """
 import re
 
+from ..layer1 import layer1_intent
 from ..nlu import RuleContext, classify_rules, normalize
 from ..schemas import Intent, OWNER_REVIEW_INTENTS, RouterResult
 
 
+def inquiry_intent(query) -> Intent:
+    """Primary intent of an Inquiry: the decided hint (Layer 1 / Layer 2) first, else the rule router."""
+    hint = getattr(query, "intent_hint", None)
+    if hint == "PRODUCT_GUESS":   # an unclassified short noun phrase: search the catalog, fall back to store info
+        return Intent.PRODUCT_INQUIRY
+    if hint:
+        return Intent(hint)
+    result = route_current_inquiry(query.text)
+    return result.intents[0] if result.intents else Intent.UNKNOWN
+
+
 def route_current_inquiry(text: str) -> RouterResult:
+    decided = layer1_intent(text)   # Layer 1: conversational messages never reach the product classifier
+    if decided is not None:
+        return RouterResult(intents=[decided], confidence=0.9)
     result = classify_rules(text, RuleContext())
     intent = result.intents[0] if result.intents else Intent.UNKNOWN
     normalized = normalize(text)

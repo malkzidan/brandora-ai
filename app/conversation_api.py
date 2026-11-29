@@ -14,7 +14,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, model_validator, field_validator
 
 from .chat.application import ChatSession
-from .chat.understanding import ConversationInterpreter,needs_conversation_history
+from .chat.understanding import ConversationInterpreter,needs_conversation_history,rules_meaning,Selection
 from .chat.understanding import declines_selection
 from .chat.natural import NaturalResponder
 from .data.search import product_anchors
@@ -180,7 +180,8 @@ async def _apply_checkout_state(turn, cart, customer_texts, bounded, scope, toke
     previous = bounded.order_draft
     action = draft_action(customer_texts[-1]) if customer_texts else None
     current_slots = _customer_slots(customer_texts[-1:])
-    arabic = turn.understanding.meaning.language == 'ar'
+    # Sticky language: a Latin-letter name or address inside an Arabic conversation must not flip the prompt to English.
+    arabic = turn.understanding.meaning.language == 'ar' or any(re.search(r'[\u0600-\u06FF]', text) for text in customer_texts)
     response = turn.response.model_dump(mode='json')
     def finish(**updates):
         # Revalidate updates: model_copy bypasses Pydantic validation.
@@ -235,7 +236,7 @@ async def _apply_checkout_state(turn, cart, customer_texts, bounded, scope, toke
     if draft.stage == OrderStage.COLLECTING:
         labels = {'customerName': 'الاسم' if arabic else 'name', 'customerPhone': 'رقم التواصل' if arabic else 'phone', 'shippingAddress': 'العنوان الكامل' if arabic else 'complete address'}
         missing = [labels[key] for key in draft.missing_fields() if key in labels]
-        reply = ('من فضلك ابعت ' if arabic else 'Please provide ') + ', '.join(missing) + '.'
+        reply = ('من فضلك ابعت ' if arabic else 'Please provide ') + ('، ' if arabic else ', ').join(missing) + '.'
     return finish(reply=reply, orderDraft=draft, confirmedOrder=None)
 
 
@@ -281,6 +282,13 @@ async def execute_conversation(body,token,data,interpreter,responder,settings):
 
     async def run(text, session, message_id, *, historical=False, prepared_understanding=None):
         action=draft_action(text)
+        if action == 'discount' and not cart.items and not historical:
+            # A discount question with nothing selected is a store-policy question, not a draft edit.
+            from .chat.understanding import Meaning, Understood
+            from .schemas.inquiry import Inquiry
+            meaning=rules_meaning(text,Selection()).model_copy(update={"act":"other"})
+            prepared_understanding=Understood(Inquiry(text=text,intent_hint="GENERAL_INFO"),meaning,"rules")
+            action=None
         before_items, before_labels = dict(cart.items), dict(cart.labels)
         parts=split_items(text) if action in {'set','add'} else [text]
         turn=None

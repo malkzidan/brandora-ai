@@ -21,8 +21,20 @@ CONFIRMATION_PHRASES = frozenset({
 })
 
 
+_CONFIRM_VERBS = frozenset({"اكد", "أكد", "اكدي", "أكدي", "تأكيد", "تاكيد", "confirm", "confirmed", "approve", "موافق"})
+_CONFIRM_FILLER = frozenset({"الطلب", "الاوردر", "الأوردر", "the", "order", "it", "please", "my"})
+
+
 def is_checkout_confirmation(text: str) -> bool:
-    return re.sub(r"[.!،؟?]", "", text.strip().lower()).strip() in CONFIRMATION_PHRASES
+    cleaned = re.sub(r"[.!،؟?]", "", text.strip().lower()).strip()
+    if cleaned in CONFIRMATION_PHRASES:
+        return True
+    # "أيوه تمام أكد الطلب": only yes-words and filler around an explicit confirm verb. Anything with other
+    # content ("تمام بس غير اللون", "أكد الطلب بس عايز خصم") still goes through the normal draft flow.
+    tokens = cleaned.split()
+    words = {w for phrase in CONFIRMATION_PHRASES for w in phrase.split() if len(phrase.split()) == 1}
+    return (bool(tokens) and len(tokens) <= 6 and any(t in _CONFIRM_VERBS for t in tokens)
+            and all(t in words or t in _CONFIRM_FILLER for t in tokens))
 
 
 def _money(value):

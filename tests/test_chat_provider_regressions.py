@@ -165,7 +165,7 @@ async def test_comparison_revalidates_changed_evidence(patch):
     assert "275.00 EGP" in turn.response.reply
     if patch.get("isActive") is False:
         assert "285.00 EGP" not in turn.response.reply
-        assert "Not all requested alternatives" in turn.response.reply
+        assert "I couldn't find all the requested alternatives" in turn.response.reply
     elif "unitPrice" in patch:
         assert "285.00 EGP" not in turn.response.reply
         assert "price unconfirmed" in turn.response.reply

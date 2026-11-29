@@ -61,7 +61,8 @@ _OPENINGS = {
 }
 _KINDS = frozenset({"authorization_unavailable", "scope_mismatch", "owner_review", "hard_rule", "help",
                     "unsupported", "business_identity", "information_unverified", "product_identity",
-                    "inactive_product", "inactive_variant", "variant_observation", "clarification", "observation_limit"})
+                    "inactive_product", "inactive_variant", "variant_observation", "clarification", "observation_limit",
+                    "catalog_listing", "out_of_stock"})
 _TOOLS = frozenset({"get_products", "get_product_details", "get_product_variants", "get_variant_details", "get_business_info"})
 _RECORD_PATH = re.compile(r"data(?:\.items\[\d+\])?(?:\.variants\[\d+\])?")
 
@@ -98,7 +99,8 @@ def validate_plan(plan: EvidencePlan) -> None:
                      or (source.tool == "deterministic_template" and source.envelope_index is None and source.path == "read_only_safety"))
             if not valid:
                 raise InvalidEvidencePlan("invalid_plan")
-        if statement.kind in {"product_identity", "inactive_product", "inactive_variant", "variant_observation"}:
+        if statement.kind in {"product_identity", "inactive_product", "inactive_variant", "variant_observation",
+                              "catalog_listing", "out_of_stock"}:
             parent = products.get(statement.product_id)
             if parent is None or parent.source not in statement.sources:
                 raise InvalidEvidencePlan("invalid_plan")

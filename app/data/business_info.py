@@ -4,8 +4,8 @@ from ..nlu import normalize
 
 
 def missing_business_answer(language):
-    return ("مش متأكد من المعلومة دي، هسأل صاحب المحل ويرد عليك." if language == "ar"
-            else "I'm not sure about that information; the store owner needs to confirm it.")
+    return ("معنديش معلومة مؤكدة عن ده دلوقتي." if language == "ar"
+            else "I don't have confirmed information about that right now.")
 
 
 _TOPICS = {

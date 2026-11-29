@@ -156,10 +156,11 @@ want need up where when which who why what whats ll ve re d m s t take taking pu
 """.split())
 VERB_STEMS = ("عايز", "عاوز", "عوز", "محتاج", "نفسي", "اطلب", "هطلب", "نطلب", "هاخد", "اخد", "خدلي", "اشتري",
               "هشتري", "احجز", "هحجز", "حجز", "اوردر", "ابغي", "اريد", "بتبيع", "بتقدم", "اشوف", "شوف",
-              "ابعتلي", "جهزلي", "سجلي", "ضيفلي",
+              "ابعتلي", "جهزلي", "سجلي", "ضيفلي", "هاتلي", "هاتي", "جيبلي", "حطلي", "ادينا", "اديني",
               # change / cancel verbs are never a product name
               "اغير", "اعدل", "نغير", "نعدل", "غير", "عدل", "تغيير", "تعديل", "الغي", "كنسل")
 
+VERB_EXACT = {"هات", "جيب", "حط"}   # exact only: "هاتف" (phone) must stay a product word
 NOUN_STEMS = {"تيشيرت", "هودي", "بنطلون", "جاكيت", "حزام", "فستان", "كاب", "برجر", "عصير", "جينز"}
 
 
@@ -290,7 +291,7 @@ class Entities:
 def _is_function_word(tok: Token) -> bool:
     if tok.key in STOP_WORDS or tok.norm in STOP_WORDS or tok.norm in _CONFIRM_WORDS:
         return True
-    return any(tok.norm.startswith(stem) for stem in VERB_STEMS)
+    return tok.norm in VERB_EXACT or any(tok.norm.startswith(stem) for stem in VERB_STEMS)
 
 
 
@@ -549,7 +550,7 @@ _SIG = {
     "order_noun": _rx(["طلب", "طلبي", "طلبيه", "طلبيتي", "اوردر", "اوردري", "حجزي", "حجز"], suffix=1),
     "status_word": _rx(["فين", "وصل", "حاله", "هيوصل", "امتي", "متابعه", "موعد", "وصلش", "مجاش", "موصلش", "لسه"]),
     "follow_phrase": _rx(["امتي هيوصل", "هيوصل امتي", "اتابع طلبي", "where is my order", "order status", "track my order", "when will my order", "when will it arrive", "has my order shipped", "لسه مجاش", "لسه موصلش", "وصل فين", "حاله الطلب", "متابعه الطلب", "فين طلبي", "فين الاوردر"]),
-    "order_verb": _rx(["i ll take", "ill take", "i will take", "get me", "give me", "place an order", "i d like to order", "اطلب", "اطلبلي", "هطلب", "نطلب", "هاخد", "اخد", "خدلي", "اشتري", "اشتريلي", "هشتري",
+    "order_verb": _rx(["i ll take", "ill take", "i will take", "get me", "give me", "place an order", "i d like to order", "اطلب", "اطلبلي", "هطلب", "نطلب", "هاخد", "اخد", "خدلي", "اشتري", "اشتريلي", "هشتري", "هاتلي", "هاتي", "جيبلي", "حطلي", "ادينا", "اديني",
                        "احجز", "احجزلي", "هحجز", "اوردر", "order", "book", "buy", "جهزلي", "سجلي", "ضيفلي"]),
     "price": _rx(["بكام", "بكم", "سعر", "اسعار", "تمن", "ثمن", "price", "cost", "how much"]),
     "want": _rx(["عايز", "عايزه", "عاوز", "عاوزه", "عوز", "عوزه", "محتاج", "محتاجه", "نفسي", "ابغي", "اريد",

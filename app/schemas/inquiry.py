@@ -3,7 +3,7 @@
 These fields are customer selectors, not authorization or Backend wire arguments.
 """
 from types import MappingProxyType
-from typing import Mapping
+from typing import Literal, Mapping
 
 from pydantic import Field, StrictStr, field_serializer, field_validator
 
@@ -21,6 +21,9 @@ class Inquiry(BackendModel):
     variant_references: tuple[VariantReference, ...] = Field(default=(), max_length=100, repr=False)
     option_values: Mapping[StrictStr, StrictStr] = Field(default_factory=dict, max_length=100, repr=False, validate_default=True)
     option_alternatives: Mapping[StrictStr, tuple[StrictStr, ...]] = Field(default_factory=dict, max_length=2, repr=False, validate_default=True)
+    # Set by Layer 1 / the Layer 2 classifier when the intent is already decided (never by a customer-controlled string).
+    intent_hint: Literal["GREETING", "THANKYOU", "SMALL_TALK", "CLOSING", "BRAND_CHECK", "OUT_OF_SCOPE", "HUMAN_HANDOFF",
+                         "CATALOG_LIST", "DISCOVERY", "PRICE_FILTER", "GENERAL_INFO", "COMPLAINT", "UNKNOWN", "PRODUCT_GUESS"] | None = None
 
     @field_validator("text")
     @classmethod

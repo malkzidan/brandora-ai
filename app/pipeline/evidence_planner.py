@@ -3,6 +3,7 @@
 Draft statements are deterministic material for later generation/guarding, not a
 new live response path. Legacy Planner, Guard and v1 behavior remain unchanged.
 """
+import re
 from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import Enum
@@ -14,7 +15,10 @@ from ..data.history import PreparedHistory, is_contextual_followup
 from ..data.options import resolve_options, variant_matches_options, variant_options_valid
 from ..data.retrieval import RetrievalDecision, RetrievalQuery, RetrievalResult, SearchCoverage, VariantCoverage
 from ..nlu import detect_language, extract_entities, normalize
-from ..data.routing import route_current_inquiry
+from ..data.routing import inquiry_intent
+from ..data.catalog_view import all_variants_out_of_stock, categories, price_range, product_in_stock
+from ..data.price_filter import parse_price_filter
+from ..layer1 import closing_kind, social_kind
 from ..prompts.templates import t
 from ..schemas import E03Intent, Intent, OWNER_REVIEW_INTENTS
 from ..schemas.backend import APPLICATION_CURRENCY, BusinessInformation, InventoryState, Page, Product, ProductVariant, RetrievalStatus
@@ -34,6 +38,8 @@ class Resolution(str, Enum):
     INACTIVE = "inactive"
     CLARIFY = "clarify"
     UNSUPPORTED = "unsupported"
+    CATALOG_LISTING = "catalog_listing"
+    OUT_OF_STOCK = "out_of_stock"
     UNAVAILABLE = "unavailable"
     INVALID = "invalid"
     AUTHORIZATION_FAILED = "authorization_failed"
@@ -204,6 +210,24 @@ def _index(result):
     return products, variants, businesses, invalid
 
 
+def _fmt(value) -> str:
+    text = format(value, "f")
+    return text[:-3] if text.endswith(".00") else text
+
+
+def _product_line(language, product) -> str:
+    rng = price_range(product)
+    if rng is None:
+        return product.name
+    low, high = rng
+    if low == high:
+        return _say(language, f"{product.name}: {_fmt(low)} EGP", f"{product.name} بـ{_fmt(low)} جنيه")
+    return _say(language, f"{product.name}: {_fmt(low)}-{_fmt(high)} EGP", f"{product.name} من {_fmt(low)} لـ{_fmt(high)} جنيه")
+
+
+_MAX_LISTED = 8
+
+
 class EvidencePlanner:
     """Stateless injectable planner; scoped retrieval is its trusted input boundary."""
     def plan(self, inquiry: str | RetrievalQuery, result: RetrievalResult,
@@ -211,8 +235,7 @@ class EvidencePlanner:
         query = PlanningInquiry(text=inquiry) if isinstance(inquiry, str) else inquiry
         language = detect_language(query.text)
         entities = extract_entities(query.text)
-        route = route_current_inquiry(query.text)
-        intent = route.intents[0] if route.intents else Intent.UNKNOWN
+        intent = inquiry_intent(query)
         purchase = intent == Intent.CREATE_ORDER
         e03 = E03Intent.PURCHASE_INTENT if purchase else E03Intent.INQUIRY
         review = intent in OWNER_REVIEW_INTENTS or intent == Intent.COMPLAINT
@@ -247,10 +270,19 @@ class EvidencePlanner:
             base["intent"] = E03Intent.OTHER
             key = "COMPLAINT_GENERIC" if intent == Intent.COMPLAINT else intent.value
             return simple(Resolution.SIMPLE_RESPONSE, "owner_review", t("en", key), t("ar", key))
-        if intent in {Intent.GREETING, Intent.THANKYOU} and result.decision == RetrievalDecision.SKIP:
+        conversational = intent in {Intent.GREETING, Intent.THANKYOU, Intent.SMALL_TALK, Intent.CLOSING, Intent.OUT_OF_SCOPE} or (
+            intent == Intent.UNKNOWN and query.intent_hint == "UNKNOWN")
+        if conversational and result.decision == RetrievalDecision.SKIP:
             base["intent"] = E03Intent.OTHER
-            key = "GREETING_SALAM" if intent == Intent.GREETING and "سلام عليكم" in normalize(query.text) else intent.value
-            return simple(Resolution.SIMPLE_RESPONSE, "hard_rule", t("en", intent.value), t("ar", key))
+            if intent == Intent.GREETING:
+                key = social_kind(query.text) or "GREETING"
+            elif intent == Intent.SMALL_TALK:
+                key = social_kind(query.text) or "SMALL_TALK"
+            elif intent == Intent.CLOSING:
+                key = closing_kind(query.text) or "CLOSING"
+            else:
+                key = intent.value
+            return simple(Resolution.SIMPLE_RESPONSE, "hard_rule", t("en", key), t("ar", key))
         if intent == Intent.HELP:
             return simple(Resolution.SIMPLE_RESPONSE, "help", "I can help identify products and explain recorded prices and stock. I cannot create or change orders.",
                           "أقدر أساعدك تحدد المنتجات وأوضح الأسعار والمخزون المسجل. مش بقدر أنشئ أو أعدل طلبات.")
@@ -262,6 +294,18 @@ class EvidencePlanner:
         except PermissionError:
             return simple(Resolution.SCOPE_MISMATCH, "scope_mismatch", "I cannot verify that information here.",
                           "مش قادر أتحقق من المعلومات دي هنا.", limitations=("inconsistent_scope",))
+        if intent == Intent.BRAND_CHECK:
+            base["intent"] = E03Intent.OTHER
+            base["requires_review"] = False
+            if businesses:
+                business, source = businesses[-1]
+                text = t(language, "BRAND_CHECK", name=business.business.name)
+            else:
+                text, source = t(language, "BRAND_CHECK_NONAME"), _TEMPLATE
+            return EvidencePlan(**base, resolution=Resolution.BUSINESS_INFO, statements=(
+                _statement("business_identity", text, source),))
+        if result.decision == RetrievalDecision.CATALOG:
+            return self._catalog_plan(query, result, intent, products, base, language, failure)
         if result.decision == RetrievalDecision.BUSINESS:
             from ..data.business_info import business_answer, missing_business_answer
             if businesses:
@@ -292,10 +336,24 @@ class EvidencePlanner:
                           Resolution.MISSING_DETAIL if wanted or any(v.catalogItemId not in products for v, _ in variants.values()) else
                           Resolution.NO_MATCH_EXHAUSTED if result.catalog_coverage == SearchCoverage.EXHAUSTED else Resolution.NO_MATCH_PARTIAL)
             unavailable = resolution in {Resolution.UNAVAILABLE, Resolution.INVALID}
+            if query.intent_hint == "PRODUCT_GUESS" and businesses and not wanted:
+                from ..data.business_info import business_answer
+                answer, needs_review = business_answer(businesses[-1][0], query.text, language)
+                if not needs_review:
+                    return EvidencePlan(**base, resolution=Resolution.BUSINESS_INFO, statements=(
+                        _statement("business_identity", answer, businesses[-1][1]),))
+            has_refs = bool(query.product_ids or query.variant_references or query.option_alternatives or
+                            (history is not None and is_contextual_followup(query.text)) or
+                            re.search(r"\b(?:vs|versus|compare|comparison|between)\b|قارن|مقارنه|بين|ولا", normalize(query.text)))
+            if (resolution in {Resolution.NO_MATCH_EXHAUSTED, Resolution.NO_MATCH_PARTIAL} and not wanted and not has_refs
+                    and any(product_in_stock(p) for p in result.catalog_sample)):
+                return self._no_match_plan(base, result, products, language, resolution, tuple(limitations))
             return simple(resolution, "information_unverified",
                           "Current product information could not be verified." if unavailable else "I couldn't verify a matching product in the retrieved information. Which product do you mean?",
                           "مش قادر أتحقق من معلومات المنتج الحالية." if unavailable else "مش قادر أتحقق من منتج مطابق في المعلومات اللي وصلت. تقصد أنهي منتج؟",
                           missing=("product_detail",), limitations=tuple(limitations))
+        if purchase and len(chosen) == 1 and all_variants_out_of_stock(chosen[0][0]):
+            return self._out_of_stock_plan(base, result, products, chosen[0], language, tuple(limitations))
         product_facts, variant_facts, statements, missing, ambiguities = [], [], [], [], []
         matching = []
         inactive_match = False
@@ -405,3 +463,123 @@ class EvidencePlanner:
                             requires_clarification=clarify, missing_facts=tuple(dict.fromkeys(missing)),
                             ambiguities=tuple(dict.fromkeys(ambiguities)), limitations=tuple(dict.fromkeys(limitations)),
                             statements=tuple(statements))
+
+    # ------------------------------------------------------------------ catalog-wide replies (no selector needed)
+
+    @staticmethod
+    def _fact(product, source):
+        return ProductFact(product.id, product.businessId, product.name, product.basePrice, product.isActive,
+                           product.isSellable, tuple((k, tuple(v)) for k, v in product.options.items()), source)
+
+    def _listing(self, language, products, index, limit=_MAX_LISTED):
+        facts, statements = [], []
+        for product in products[:limit]:
+            if product.id not in index:
+                continue
+            source = index[product.id][1]
+            facts.append(self._fact(product, source))
+            statements.append(_statement("catalog_listing", _product_line(language, product), source, product_id=product.id))
+        return facts, statements
+
+    def _catalog_plan(self, query, result, intent, index, base, language, failure):
+        sample = [p for p in result.catalog_sample if product_in_stock(p)]
+        base = {**base, "intent": E03Intent.INQUIRY}
+
+        def plain(kind, text, resolution=Resolution.SIMPLE_RESPONSE):
+            return EvidencePlan(**base, resolution=resolution, statements=(_statement(kind, text),))
+
+        if not result.catalog_sample:
+            if failure in {RetrievalStatus.UNAVAILABLE, RetrievalStatus.INVALID} or result.failure:
+                return EvidencePlan(**base, resolution=Resolution.UNAVAILABLE, limitations=("retrieval_failure",), statements=(
+                    _statement("information_unverified", _say(language, "Current product information could not be verified.",
+                                                              "مش قادر أتحقق من معلومات المنتجات الحالية."), _TEMPLATE),))
+            return plain("hard_rule", t(language, "CATALOG_EMPTY"))
+        if intent == Intent.PRICE_FILTER and parse_price_filter(query.text) is not None:
+            return self._price_plan(query, result, sample, index, base, language)
+        if intent == Intent.DISCOVERY:
+            focus = [p for p in sample if p.id in set(result.catalog_focus)] or []
+            shown = focus or sample
+            facts, lines = self._listing(language, shown, index, limit=5)
+            statements = []
+            cats = categories(sample)
+            if cats and not focus:
+                statements.append(_statement("hard_rule", t(language, "CATEGORIES_LINE", items=_say(language, ", ", "، ").join(cats))))
+            if lines:
+                statements.append(_statement("hard_rule", t(language, "CATALOG_HEADER")))
+                statements.extend(lines)
+            statements.append(_statement("clarification" if not focus else "hard_rule", t(language, "DISCOVERY_ASK")))
+            return EvidencePlan(**base, resolution=Resolution.CATALOG_LISTING, products=tuple(facts), statements=tuple(statements))
+        facts, lines = self._listing(language, sample, index)
+        if not lines:
+            return plain("hard_rule", t(language, "CATALOG_EMPTY"))
+        statements = [_statement("hard_rule", t(language, "CATALOG_HEADER")), *lines]
+        if len(sample) > len(lines):
+            statements.append(_statement("hard_rule", t(language, "CATALOG_MORE")))
+        return EvidencePlan(**base, resolution=Resolution.CATALOG_LISTING, products=tuple(facts), statements=tuple(statements))
+
+    def _price_plan(self, query, result, sample, index, base, language):
+        flt = parse_price_filter(query.text)
+        pool = sample
+        if flt is not None and flt.terms:
+            focus = set(result.catalog_focus)
+            pool = [p for p in sample if p.id in focus]
+        priced = [(price_range(p), p) for p in pool]
+        priced = [(rng, p) for rng, p in priced if rng is not None]
+        if flt is None or not priced:
+            return EvidencePlan(**base, resolution=Resolution.SIMPLE_RESPONSE,
+                                statements=(_statement("hard_rule", t(language, "PRICE_NONE")),))
+
+        def single(key, ordered):
+            idx = 0 if key == "PRICE_CHEAPEST" else 1
+            ties = [p for rng, p in ordered if rng[idx] == ordered[0][0][idx]][:3]
+            facts, lines = self._listing(language, ties, index)
+            text = _say(language, " / ", " ، ").join(line.text for line in lines)
+            first = lines[0]
+            return EvidencePlan(**base, resolution=Resolution.CATALOG_LISTING, products=tuple(facts), statements=(
+                _statement("catalog_listing", t(language, key, line=text), *first.sources, product_id=first.product_id),))
+
+        if flt.mode == "cheapest":
+            return single("PRICE_CHEAPEST", sorted(priced, key=lambda x: x[0][0]))
+        if flt.mode == "most_expensive":
+            return single("PRICE_PRICIEST", sorted(priced, key=lambda x: -x[0][1]))
+        limit = flt.amount
+        if flt.mode == "under":
+            hits = sorted([(r, p) for r, p in priced if r[0] < limit], key=lambda x: x[0][0])
+            header = t(language, "PRICE_UNDER", limit=_fmt(limit))
+        else:
+            hits = sorted([(r, p) for r, p in priced if r[1] > limit], key=lambda x: x[0][1])
+            header = t(language, "PRICE_ABOVE", limit=_fmt(limit))
+        if not hits:
+            statements = [_statement("hard_rule", t(language, "PRICE_NONE"))]
+            facts = []
+            if flt.mode == "under":
+                cheapest = sorted(priced, key=lambda x: x[0][0])[0][1]
+                facts, lines = self._listing(language, [cheapest], index)
+                if lines:
+                    statements.append(_statement("catalog_listing", t(language, "PRICE_CHEAPEST", line=lines[0].text),
+                                                 *lines[0].sources, product_id=lines[0].product_id))
+            return EvidencePlan(**base, resolution=Resolution.CATALOG_LISTING, products=tuple(facts), statements=tuple(statements))
+        facts, lines = self._listing(language, [p for _, p in hits], index)
+        return EvidencePlan(**base, resolution=Resolution.CATALOG_LISTING, products=tuple(facts),
+                            statements=(_statement("hard_rule", header), *lines))
+
+    def _out_of_stock_plan(self, base, result, index, chosen, language, limitations):
+        product, source = chosen
+        base = {**base, "intent": E03Intent.PURCHASE_INTENT}
+        alternatives = [p for p in result.catalog_sample if p.id != product.id and product_in_stock(p)]
+        facts = [self._fact(product, source)]
+        statements = [_statement("out_of_stock", t(language, "OUT_OF_STOCK_PRODUCT", name=product.name), source, product_id=product.id)]
+        alt_facts, lines = self._listing(language, alternatives, index, limit=4)
+        if lines:
+            facts += alt_facts
+            statements += [_statement("hard_rule", t(language, "IN_STOCK_ALTERNATIVES")), *lines]
+        return EvidencePlan(**base, resolution=Resolution.OUT_OF_STOCK, products=tuple(facts), limitations=limitations,
+                            statements=tuple(statements))
+
+    def _no_match_plan(self, base, result, index, language, resolution, limitations):
+        sample = [p for p in result.catalog_sample if product_in_stock(p)]
+        facts, lines = self._listing(language, sample, index, limit=5)
+        text = t(language, "NO_MATCH_SUGGEST" if lines else "NO_MATCH_PLAIN")
+        return EvidencePlan(**base, resolution=resolution, products=tuple(facts), requires_clarification=True,
+                            missing_facts=("product_detail",), limitations=limitations,
+                            statements=(_statement("information_unverified", text), *lines))

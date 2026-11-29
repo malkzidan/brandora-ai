@@ -39,6 +39,8 @@ class OfflineHarness:
         self.model_failure=None
         self.calls=[]
         self.model_calls=[]
+        self.intent_replies={}   # message -> TurnIntent label returned by the scripted Layer 2 classifier
+        self.term_replies={}     # message -> Arabic terms returned by the scripted query expander
         self.counter=0
         self.timeline=0
         self.messages={}
@@ -127,7 +129,12 @@ class OfflineHarness:
         if type(self.model_failure) is int:
             return httpx.Response(self.model_failure)
         payload=json.loads(body["messages"][1]["content"])
-        value=payload["rulesHint"] if name=="Meaning" else {
+        if name=="TurnIntent":   # Layer 2 classifier: scripted per message, UNKNOWN by default
+            value={"intent":self.intent_replies.get(payload["message"],"UNKNOWN")}
+        elif name=="CatalogTerms":   # catalog-grounded translation: scripted per message, no terms by default
+            value={"terms":list(self.term_replies.get(payload["message"],[]))}
+        else:
+            value=payload["rulesHint"] if name=="Meaning" else {
             "sentences":[{"fact_ids":[f["id"] for f in payload["facts"]],"join":"and"}],
             "warmth":"friendly","question_style":"gentle"}
         if self.model_failure=="reverse_alternatives" and name=="Meaning":

@@ -7,29 +7,30 @@ import time
 from typing import Callable
 from uuid import UUID
 
-from ..nlu import extract_entities, find_products, normalize, product_token_keys, tok_match
+from ..nlu import extract_entities, normalize
 from ..schemas import Intent
 from ..schemas.backend import (
     ExpectedScope, Page, Product, ProductVariant,
     RetrievalOutcome, RetrievalStatus,
 )
-from ..schemas.request import CatalogItem
 from ..schemas.inquiry import Inquiry as RetrievalQuery, VariantReference  # compatibility imports
 from .backend import BackendDataAccess
 from .history import PreparedHistory, is_contextual_followup
 from .options import resolve_options, variant_matches_options
 from .search import canonical_search, search_terms
-from .routing import route_current_inquiry
+from .routing import inquiry_intent
+from .fuzzy import STRONG_SCORE, best_matches, rank_products
+from .price_filter import parse_price_filter
 
 
 @dataclass(frozen=True)
 class RetrievalLimits:
-    max_calls: int = 8
-    max_product_pages: int = 3
-    max_records: int = 100
+    max_calls: int = 10
+    max_product_pages: int = 5
+    max_records: int = 600
     max_detail_lookups: int = 4
     max_elapsed_seconds: float = 5.0
-    page_size: int = 10
+    page_size: int = 20
 
     def __post_init__(self):
         for value in (self.max_calls, self.max_product_pages, self.max_records,
@@ -50,6 +51,7 @@ class RetrievalDecision(str, Enum):
     BUSINESS = "business"
     CLARIFY = "clarify"
     UNSUPPORTED = "unsupported"
+    CATALOG = "catalog"   # list / discovery / price filter over the active catalog
 
 
 class SearchCoverage(str, Enum):
@@ -83,29 +85,13 @@ class RetrievalResult:
     detail_lookups: int = 0
     cache_hits: int = 0
     inquiry: RetrievalQuery | None = field(default=None, repr=False)
+    catalog_sample: tuple[Product, ...] = field(default=(), repr=False)   # active products seen while searching
+    catalog_focus: tuple[UUID, ...] = field(default=(), repr=False)       # sample products matching the request
+    expanded: bool = False
 
 
 class _Stop(Exception):
     pass
-
-
-def _matches(text: str, products: list[Product]) -> list[Product]:
-    # Reuse tested legacy token scoring. This projection is matching-only:
-    # no price budget and no parent inventory are used to rank Backend evidence.
-    projections = [CatalogItem(id=p.id, name=p.name, attributes=p.attributes,
-                               isActive=p.isActive, basePrice=None, trackInventory=False)
-                   for p in products]
-    terms = extract_entities(canonical_search(text)).product_tokens
-    eligible = []
-    for product in projections:
-        keys = product_token_keys(product)
-        keys |= set(search_terms(" ".join(keys)))
-        # Preserve typo/synonym normalization, but never discard a substantive
-        # qualifier simply because half of a long question matched one noun.
-        if terms and all(any(tok_match(t.key,key) for key in keys) for t in terms):
-            eligible.append(product)
-    selected = {str(p.id) for p in find_products(terms, eligible)}
-    return [p for p in products if str(p.id) in selected]
 
 
 def _record_cost(data) -> int:
@@ -131,6 +117,9 @@ class _Execution:
         self.issues = []
         self.failure = None
         self.clarify = False
+        self.sample = {}
+        self.focus = []
+        self.expanded = False
 
     def stop(self, issue):
         self.issues.append(issue)
@@ -214,10 +203,12 @@ class _Execution:
             needs_clarification=self.clarify or len(self.products) > 1,
             issues=tuple(dict.fromkeys(self.issues)), backend_calls=self.calls, product_pages=self.pages,
             records_inspected=self.records, detail_lookups=self.details, cache_hits=self.cache_hits,
-            inquiry=self.inquiry,
+            inquiry=self.inquiry, catalog_sample=tuple(self.sample.values()), catalog_focus=tuple(self.focus),
+            expanded=self.expanded,
         )
 
 
+_NO_RETRIEVAL = {Intent.GREETING, Intent.THANKYOU, Intent.SMALL_TALK, Intent.CLOSING, Intent.OUT_OF_SCOPE, Intent.HUMAN_HANDOFF}
 _ORDER_ACTIONS = {Intent.ORDER_STATUS, Intent.ORDER_MODIFY, Intent.ORDER_CANCEL,
                   Intent.PAYMENT_DISPUTE, Intent.LEGAL_THREAT, Intent.CUSTOM_REQUEST, Intent.COMPLAINT}
 _BUSINESS_NAME = ("business name", "store name", "shop name", "اسم المحل", "اسم النشاط", "اسم المتجر")
@@ -233,7 +224,8 @@ def _browse(text):
 
 class RetrievalCoordinator:
     def __init__(self, data: BackendDataAccess, limits: RetrievalLimits | None = None,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic, expander=None):
+        self._expander = expander   # optional CatalogQueryExpander (LLM translation of the customer's product words)
         self._data = data
         self._limits = limits or RetrievalLimits()
         self._clock = clock
@@ -242,14 +234,25 @@ class RetrievalCoordinator:
                        history: PreparedHistory | None = None,
                        history_scope: ExpectedScope | None = None) -> RetrievalResult:
         execution = _Execution(self._data, self._limits, self._clock, scope, context_token, query)
-        route = route_current_inquiry(query.text)
-        intent = route.intents[0] if route.intents else Intent.UNKNOWN
+        intent = inquiry_intent(query)
         entities = extract_entities(query.text)
         text = normalize(query.text)
         selectors = list(query.product_ids) + [ref.product_id for ref in query.variant_references]
         followup = is_contextual_followup(query.text)
-        if intent in {Intent.GREETING, Intent.THANKYOU} and len(route.intents) == 1 and not selectors and not query.option_values:
-            return execution.result(RetrievalDecision.SKIP)
+        if intent in _NO_RETRIEVAL and not selectors and not query.option_values:
+            return execution.result(RetrievalDecision.SKIP)   # greetings, closings, handoff, out-of-scope: no Backend call
+        if intent == Intent.BRAND_CHECK:
+            try:
+                await execution.fetch("get_business_info")
+            except _Stop:
+                pass
+            return execution.result(RetrievalDecision.BUSINESS)
+        if intent in {Intent.CATALOG_LIST, Intent.DISCOVERY, Intent.PRICE_FILTER}:
+            try:
+                await self._catalog(execution, query.text, intent)
+            except _Stop:
+                pass
+            return execution.result(RetrievalDecision.CATALOG)
         if intent in _ORDER_ACTIONS:
             return execution.result(RetrievalDecision.UNSUPPORTED)
         decision = RetrievalDecision.PRODUCTS
@@ -264,6 +267,8 @@ class RetrievalCoordinator:
                     execution.fail_scope()
                 execution.issues.append("provisional_history_references")
                 selectors.extend(h.product_id for h in history.references[:self._limits.max_records] if h.product_id)
+            elif intent == Intent.UNKNOWN and not selectors and query.intent_hint == "UNKNOWN":
+                return execution.result(RetrievalDecision.SKIP)   # the classifier decided: nothing to look up
             elif intent == Intent.UNKNOWN and not selectors and not any(term in text for term in _BUSINESS_NAME):
                 if query.text.rstrip().endswith(('?', '؟')) and not text.startswith(('which product', 'تقصد')):
                     await execution.fetch('get_business_info')
@@ -280,6 +285,8 @@ class RetrievalCoordinator:
                 if intent not in {Intent.PRODUCT_INQUIRY, Intent.PRICE_INQUIRY, Intent.CREATE_ORDER}:
                     return execution.result(RetrievalDecision.CLARIFY)
                 await self._discover(execution, query.text)
+                if query.intent_hint == "PRODUCT_GUESS" and not execution.products and execution.failure is None:
+                    await execution.fetch("get_business_info")   # maybe it was a store question, not a product
                 # Only one locally plausible candidate is worth a detail lookup.
                 # It remains provisional when the catalog search was truncated.
                 if len(execution.products) == 1 and not _browse(query.text):
@@ -315,25 +322,91 @@ class RetrievalCoordinator:
             pass
         return execution.result(decision)
 
-    async def _discover(self, execution, text):
+    async def _pages(self, execution, stop_when):
+        """Walk the catalog pages (bounded by the retrieval limits), keeping every active product seen in
+        ``execution.sample``. ``stop_when(active_sample)`` may end the walk early."""
         offset = 0
         execution.catalog_coverage = SearchCoverage.PARTIAL
         while True:
             limit = min(self._limits.page_size, self._limits.max_records - execution.records)
             page = await execution.fetch("get_products", limit, offset)
-            active = [product for product in page.items if product.isActive]
-            matches = _matches(text, active)
-            generic = _browse(text)
-            for product in active if generic else matches:
-                execution.products.setdefault(product.id, product)
+            for product in page.items:
+                if product.isActive:
+                    execution.sample.setdefault(product.id, product)
             if not page.pagination.hasMore:
                 execution.catalog_coverage = SearchCoverage.EXHAUSTED
                 return
-            if execution.products:
-                # Stop once useful candidates exist; do not download a catalog
-                # just to claim global uniqueness or absence of alternatives.
+            if stop_when(list(execution.sample.values())):
                 return
             offset = page.pagination.nextOffset
+
+    @staticmethod
+    def _terms(text):
+        from .search import search_terms
+        return [t for t in search_terms(text) if t not in _BROWSE_WORDS]
+
+    async def _discover(self, execution, text):
+        """Fuzzy, domain-agnostic product search over name / description / category / option values."""
+        terms = self._terms(text)
+        generic = _browse(text) or not terms
+
+        def settled(sample):
+            if generic:
+                return bool(sample)
+            ranked = rank_products([terms], sample)
+            return bool(ranked) and ranked[0][0] >= STRONG_SCORE
+
+        try:
+            await self._pages(execution, settled)
+        finally:
+            sample = list(execution.sample.values())
+            if generic:
+                matches = sample
+            else:
+                ranked = rank_products([terms], sample)
+                if not ranked and self._expander is not None and sample:
+                    extra = await self._expander.expand(text, self._vocabulary(sample))
+                    if extra:
+                        execution.expanded = True
+                        ranked = rank_products([terms, list(extra)], sample)
+                matches = best_matches(ranked)
+            for product in matches:
+                execution.products.setdefault(product.id, product)
+
+    @staticmethod
+    def _vocabulary(sample):
+        words = []
+        for product in sample:
+            words.extend(w for w in product.name.split() if len(w) >= 2)
+            words.extend(str(v) for values in product.options.values() for v in values)
+            category = (product.attributes or {}).get("category")
+            if isinstance(category, str):
+                words.append(category)
+        return list(dict.fromkeys(words))
+
+    async def _catalog(self, execution, text, intent):
+        """Catalog list / discovery / price filter: everything comes from the active catalog, never from a selector."""
+        await self._pages(execution, lambda sample: False)
+        sample = list(execution.sample.values())
+        if not sample:
+            return
+        terms = self._terms(text)
+        flt = parse_price_filter(text) if intent == Intent.PRICE_FILTER else None
+        if flt is not None:
+            terms = list(flt.terms)
+        if terms and intent in {Intent.PRICE_FILTER, Intent.DISCOVERY}:
+            ranked = rank_products([terms], sample)
+            if not ranked and self._expander is not None:
+                extra = await self._expander.expand(text, self._vocabulary(sample))
+                if extra:
+                    execution.expanded = True
+                    ranked = rank_products([terms, list(extra)], sample)
+            execution.focus = [p.id for p in best_matches(ranked)] if intent == Intent.DISCOVERY else [p.id for _, p in ranked]
+        elif intent == Intent.DISCOVERY and self._expander is not None:
+            extra = await self._expander.expand(text, self._vocabulary(sample))
+            if extra:
+                execution.expanded = True
+                execution.focus = [p.id for _, p in rank_products([list(extra)], sample)]
 
     async def _variants(self, execution, product, explicit, selection):
         execution.variant_coverage[product.id] = SearchCoverage.PARTIAL

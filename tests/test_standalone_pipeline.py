@@ -265,7 +265,7 @@ def test_supported_business_identity_and_missing_policies_use_only_permitted_rea
 
 def test_generic_discovery_stops_at_useful_partial_page_and_asks_which_product():
     pipeline, calls, _ = setup(retrieval_limits=RetrievalLimits(page_size=1))
-    result = execute(pipeline, inquiry=Inquiry(text="what products do you have?"))
+    result = execute(pipeline, inquiry=Inquiry(text="do you have products?"))
     assert [c[0] for c in calls] == ["get_products"]
     assert result.retrieval.catalog_coverage == SearchCoverage.PARTIAL
     assert result.plan.selected_variant_id is None and result.plan.requires_clarification
@@ -577,7 +577,7 @@ def test_concurrent_customers_keep_scope_selections_history_and_diagnostics_loca
         assert ("0.00 EGP" if same_business else "700.00 EGP") in second.response.reply
         assert "Private Business B" not in first.response.reply
         assert first.inquiry is not second.inquiry and first.plan is not second.plan
-        assert set(vars(pipeline)) == {"_data", "_generator", "_planner", "_limits", "_history_limits", "_retrieval_limits", "_clock"}
+        assert set(vars(pipeline)) == {"_data", "_generator", "_planner", "_limits", "_history_limits", "_retrieval_limits", "_clock", "_expander"}
         assert "fixture-a" not in repr(first) and "fixture-b" not in repr(second)
     asyncio.run(run())
 

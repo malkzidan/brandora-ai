@@ -13,12 +13,14 @@ from ..data.options import resolve_options
 from ..data.routing import route_current_inquiry
 from ..data.history import is_contextual_followup
 from ..data.search import canonical_search, search_terms, product_anchors, mentioned_colors, is_price_comparison, selection_text
+from ..layer1 import closing_kind, layer1_intent
 from ..nlu import detect_language, extract_entities, normalize, is_decline, is_pure_confirmation, norm_size, norm_color
 from ..schemas import Intent, OWNER_REVIEW_INTENTS
 from ..schemas.backend import Product
 from ..schemas.inquiry import Inquiry
 from ..providers.structured import GeminiJSONModel, parse_structured, classify_failure, StructuredOutputError
 from ..providers.base import ProviderUnavailable
+from .intents import HINTS, IntentClassifier
 
 
 class Meaning(GeminiJSONModel):
@@ -60,10 +62,39 @@ def declines_selection(text):
             or bool(re.fullmatch(r"(?:انا )?(?:خلاص )?مش (?:عايز|عايزه|عاوز|عاوزه)(?: خلاص)?", normalized)))
 
 
+# Intents that are answered without product search: the model may never turn them into a purchase or a lookup.
+CONVERSATIONAL = frozenset({Intent.GREETING, Intent.THANKYOU, Intent.HELP, Intent.COMPLAINT, Intent.GENERAL_INFO,
+                            Intent.ORDER_STATUS, Intent.ORDER_MODIFY, Intent.ORDER_CANCEL, Intent.RETURNS_POLICY,
+                            Intent.LEGAL_THREAT, Intent.PAYMENT_DISPUTE, Intent.SMALL_TALK, Intent.OUT_OF_SCOPE,
+                            Intent.HUMAN_HANDOFF, Intent.CATALOG_LIST, Intent.DISCOVERY, Intent.PRICE_FILTER,
+                            Intent.BRAND_CHECK, Intent.CUSTOM_REQUEST})
+
+
+def decided_hint(text: str, previous: Selection) -> str | None:
+    """Closings ("تمام", "بعدين") mean goodbye only when no product/selection is pending."""
+    if not previous.products and closing_kind(text) is not None and not declines_selection(text):
+        return "CLOSING"
+    return None
+
+
+def looks_like_product_phrase(text: str) -> bool:
+    """A short noun phrase with no question/greeting/verb structure: treat it as a product name until proven otherwise."""
+    terms = search_terms(text)
+    return 1 <= len(terms) <= 4 and len(normalize(text).split()) <= 6
+
+
 def rules_meaning(text: str, previous: Selection) -> Meaning:
+    return _rules_meaning(text, previous)[0]
+
+
+def _rules_meaning(text: str, previous: Selection):
+    original = text
     text=selection_text(text)
     route = route_current_inquiry(text)
     intent = route.intents[0] if route.intents else Intent.UNKNOWN
+    decided = layer1_intent(original)   # emoji-only / glued text are only visible before normalisation
+    if decided is not None:
+        intent = decided
     entities = extract_entities(text)
     normalized = normalize(text)
     comparing = any(cue in normalized for cue in (
@@ -71,7 +102,7 @@ def rules_meaning(text: str, previous: Selection) -> Meaning:
     price_comparison = is_price_comparison(text)
     comparing |= price_comparison
     purchase = intent == Intent.CREATE_ORDER or bool(re.search(
-        r"(?:عايز[ةه]?|عاوز[ةه]?|3ay[ez]+|3ayza|want|buy|take|order)\b", normalized))
+        r"(?:عايز[ةه]?|عاوز[ةه]?|هاتلي|هاتي|جيبلي|حطلي|ادين[يا]|3ay[ez]+|3ayza|want|buy|take|order)\b", normalized))
     price = intent == Intent.PRICE_INQUIRY or any(w in normalized for w in ("بكام", "bekam", "price", "cost"))
     options = {}
     if entities.color:
@@ -125,7 +156,7 @@ def rules_meaning(text: str, previous: Selection) -> Meaning:
         new_noun = bool(set(search_terms(text)) - known_context)
     prior = len(previous.products) == 1 and not named and not new_noun and (
         bool(options) or entities.quantity is not None or any(w in normalized for w in
-        ("منه", "منها", "meno", "it", "that", "same", "غيرت", "بدل", "مقاس", "size", "بكام", "stock", "left", "مخزون", "فاضل")))
+        ("منه", "منها", "meno", "it", "that", "same", "غيرت", "بدل", "مقاس", "size", "بكام", "stock", "left", "مخزون", "فاضل", "متاح", "متوفر", "موجود", "available")))
     act = "purchase" if purchase else "price" if price else "product"
     if prior and quantity is not None and not price:
         act = "purchase"
@@ -133,11 +164,14 @@ def rules_meaning(text: str, previous: Selection) -> Meaning:
         act = "compare"
         if len(previous.products) == 1 and not named and not new_noun:
             prior = True
-    protected = declines_selection(text) or is_pure_confirmation(text) or intent in OWNER_REVIEW_INTENTS or intent in {Intent.GREETING, Intent.THANKYOU, Intent.HELP, Intent.COMPLAINT, Intent.GENERAL_INFO,
-                           Intent.ORDER_STATUS, Intent.ORDER_MODIFY, Intent.ORDER_CANCEL,
-                           Intent.RETURNS_POLICY, Intent.LEGAL_THREAT, Intent.PAYMENT_DISPUTE}
-    if protected or (intent == Intent.UNKNOWN and not prior and not named and not purchase and not price and not comparing):
+    protected = (declines_selection(text) or is_pure_confirmation(text) or intent in OWNER_REVIEW_INTENTS
+                 or intent in CONVERSATIONAL or decided_hint(text, previous) is not None)
+    unresolved = (not protected and intent == Intent.UNKNOWN and not prior and not named and not purchase and not price
+                  and not comparing)
+    if protected:
         act = "other"
+    elif unresolved:
+        act = "product" if looks_like_product_phrase(text) else "other"
     if act=="compare" and prior and not alternatives and previous.alternatives:
         alternatives={key:list(values) for key,values in previous.alternatives}
         for key in alternatives:
@@ -148,13 +182,13 @@ def rules_meaning(text: str, previous: Selection) -> Meaning:
     search = canonical_search(text)
     for word, value in {"eswed": "Black", "aswed": "Black", "abyad": "White", "azra2": "Blue", "3andkom": ""}.items():
         search = re.sub(r"\b" + word + r"\b", value, search, flags=re.I)
-    return Meaning(act=act, product_handle="p0" if prior else None, search=search,
+    return (Meaning(act=act, product_handle="p0" if prior else None, search=search,
                    options=options, quantity=None if comparing else quantity, language=language,
                    option_alternatives=alternatives, script="franco" if re.search(r"(?:3ay|3and|bekam|abyad|eswed|etneen)",normalized) else "native",
                    comparison_metric="price" if price_comparison else "preference",
                    focus=("comparison" if comparing else "purchase" if act == "purchase" else
                        "stock" if any(w in normalized for w in ("how many left","stock","مخزون","فاضل","كام قطعه")) else
-                       "price" if price else "availability" if any(w in normalized for w in ("عندكم","متوفر","available")) else "discovery"))
+                       "price" if price else "availability" if any(w in normalized for w in ("عندكم","متوفر","متاح","موجود","available")) else "discovery")), unresolved)
 
 
 def asks_stock_quantity(text: str) -> bool:
@@ -178,7 +212,8 @@ def needs_conversation_history(text: str) -> bool:
     if set(search_terms(text))-references:
         return False  # A new substantive name cannot inherit an old product.
     return bool(meaning.options or mentioned_colors(text) or meaning.option_alternatives or meaning.quantity is not None
-                or meaning.act in {"price","compare"} or asks_stock_quantity(text) or is_contextual_followup(text))
+                or meaning.act in {"price","compare"} or meaning.focus in {"availability","stock"} or asks_stock_quantity(text)
+                or is_contextual_followup(text))
 
 
 class ConversationInterpreter:
@@ -195,7 +230,11 @@ class ConversationInterpreter:
         started = time.monotonic()
         # Validate before provider use, including the original input length.
         Inquiry(text=text)
-        baseline = rules_meaning(text, previous)
+        baseline, unresolved = _rules_meaning(text, previous)
+        hint = decided_hint(text, previous)
+        if hint is not None:   # Layer 1: a closing with nothing pending needs no model and no product search
+            return Understood(Inquiry(text=text, intent_hint=hint), baseline.model_copy(update={"act": "other"}), "rules", None, (),
+                              max(0, int((time.monotonic() - started) * 1000)))
         delayed_order = bool(re.search(r"(?:order|طلب).*(?:never arrived|late|متاخر|موصلش)", normalize(text)))
         if delayed_order:
             baseline = baseline.model_copy(update={"act": "other"})
@@ -203,9 +242,28 @@ class ConversationInterpreter:
         diagnostics = ()
         # Hard rules and escalation cannot be overridden by a model.
         route = route_current_inquiry(text)
-        protected = declines_selection(text) or is_pure_confirmation(text) or any(i in {Intent.GREETING, Intent.THANKYOU, Intent.HELP, Intent.COMPLAINT, Intent.GENERAL_INFO,
-                             Intent.ORDER_STATUS, Intent.ORDER_MODIFY, Intent.ORDER_CANCEL, Intent.RETURNS_POLICY,
-                             Intent.LEGAL_THREAT, Intent.PAYMENT_DISPUTE, Intent.CUSTOM_REQUEST} for i in route.intents)
+        protected = declines_selection(text) or is_pure_confirmation(text) or any(i in CONVERSATIONAL for i in route.intents)
+        classifier_hint = None
+        if unresolved and not delayed_order and self.client is not None:
+            # Layer 2: never default an unmatched message to a product inquiry. Ask the classifier first.
+            label = await IntentClassifier(self.client, self.settings).classify(text, has_selection=bool(previous.products))
+            if label is not None:
+                mapped = HINTS[label]
+                if label == "UNKNOWN" and looks_like_product_phrase(text):
+                    mapped = None   # an unsure classifier never stops a short noun phrase from being searched
+                if mapped is None:
+                    baseline = baseline.model_copy(update={"act": "purchase" if label == "PURCHASE_INTENT" else "product"})
+                    meaning = baseline
+                else:
+                    classifier_hint = mapped
+        if classifier_hint is None and unresolved and not delayed_order and baseline.act == "product" and looks_like_product_phrase(text):
+            classifier_hint = "PRODUCT_GUESS"   # a short noun phrase nobody classified: search the catalog, then store info
+        elif classifier_hint is None and unresolved and not delayed_order and self.client is None:
+            classifier_hint = "UNKNOWN"
+        if classifier_hint is not None:
+            return Understood(Inquiry(text=text, intent_hint=classifier_hint), baseline.model_copy(update={"act": "other"}),
+                              "rules" if self.client is None else "classifier", None, (),
+                              max(0, int((time.monotonic() - started) * 1000)))
         if self.client is not None and not protected and not delayed_order:
             payload = {"message": text, "previous": [
                 {"handle": f"p{i}", "name": p.name, "options": p.options}

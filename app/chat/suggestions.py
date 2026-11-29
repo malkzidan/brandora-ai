@@ -5,7 +5,9 @@ cross-request cache. The Backend remains authoritative for consumption/versionin
 """
 import re
 from dataclasses import replace
+from ..layer1 import layer1_intent
 from ..nlu import normalize
+from ..prompts.templates import t
 from ..schemas.suggestions import CanonicalAiResponse, SuggestedItem, SuggestedOrder
 from ..schemas.response import E03Intent
 from ..pipeline.evidence_planner import Resolution
@@ -16,8 +18,11 @@ from ..schemas.order_draft import is_checkout_confirmation
 from .understanding import Selection, rules_meaning
 
 
+
 def draft_action(text):
     original = text
+    if layer1_intent(text) is not None:
+        return None   # greetings, handoff, catalog / price-filter questions ... never edit the draft
     text = normalize(text)
     discount_request = bool(re.search(r'(?:can i|could i|give me|i want|please).{0,40}discount|discount please|(?:ممكن|عايز|عايزه|عاوز|عاوزه).{0,30}خصم|خصم لو سمحت', text))
     if any(intent in {Intent.GENERAL_INFO, Intent.RETURNS_POLICY} for intent in route_current_inquiry(text).intents) and not discount_request:
@@ -40,6 +45,8 @@ def draft_action(text):
         return 'replace'
     if re.search(r"\b(?:add|also)\b|(?:ضيف|اضف|زود|وكمان)", text):
         return 'add'
+    if discount_request and not (set(search_terms(text)) - {'خصم', 'discount', 'كميه', 'quantity', 'كمية'}):
+        return 'discount'
     if rules_meaning(text, Selection()).act == 'purchase':
         return 'set'
     return 'discount' if discount_request else None
@@ -159,6 +166,7 @@ class DraftCart:
             self.products[candidate.id] = candidate
         return action
 
+
     def selection(self):
         if len(self.items) != 1:
             return None
@@ -174,6 +182,7 @@ class DraftCart:
     def response(self, text, turn, action, complete):
         candidate = None
         payload = turn.response.model_dump(mode='json')
+        language = turn.understanding.meaning.language
         if action in {'abandon', 'clear'}:
             candidate = SuggestedOrder(items=[], abandoned=action == 'abandon')
             payload['intent'] = E03Intent.OTHER.value
@@ -195,7 +204,11 @@ class DraftCart:
             clarification = ('تقصد أنهي منتج؟ ممكن توضح قائمة المنتجات والاختيارات والكميات النهائية؟ لم يتم إنشاء أو تعديل طلب.'
                                 if turn.understanding.meaning.language == 'ar' else
                                 'Please clarify the full final products, variants and quantities; no order has been created or changed.')
-            payload['reply'] = (payload['reply'] + '\n' + clarification
-                                if complete and turn.execution.plan.products and not self.ambiguous else clarification)
+            if action == 'confirm' and not self.items and complete and not self.ambiguous:
+                payload['intent'] = E03Intent.OTHER.value   # nothing to confirm: say so instead of asking for a product
+                payload['reply'] = t(language, 'NO_DRAFT')
+            elif self.ambiguous or not complete:
+                payload['reply'] = clarification
+            # otherwise the plan's own reply already asks for the missing colour / quantity or explains the result
         payload['orderCandidate'] = candidate.model_dump(mode='json') if candidate is not None else None
         return replace(turn, execution=replace(turn.execution, response=CanonicalAiResponse.model_validate(payload)))

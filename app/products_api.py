@@ -20,6 +20,7 @@ from .config import ConfigError
 from .clients.backend_client import BackendClient, PRODUCT_TOOLS,CONVERSATION_TOOLS
 from .data.backend import BackendDataAccess
 from .chat.application import ConversationPlanner
+from .data.query_expansion import CatalogQueryExpander
 from .chat.understanding import ConversationInterpreter, Selection, asks_stock_quantity
 from .chat.natural import NaturalResponder
 from .pipeline.standalone import StandalonePipeline
@@ -152,7 +153,8 @@ def build_products_router(settings, *, transport=None, model_client=None):
             understood = await interpreter.understand(body.message,Selection())
             execution = await StandalonePipeline(data,responder,planner=ConversationPlanner(understood,
                 allow_stock_quantity_disclosure=(asks_stock_quantity(body.message) and
-                    str(scope.business_id) in settings.stock_quantity_disclosure_businesses))).execute(
+                    str(scope.business_id) in settings.stock_quantity_disclosure_businesses)),
+                expander=CatalogQueryExpander(model_client,settings) if model_client is not None else None).execute(
                 understood.inquiry,scope=scope,message_id=claims.messageId,context_token=token,
                 prepare_history=False,products_only=True)
             if execution.retrieval.failure in {RetrievalStatus.AUTHORIZATION_FAILED,RetrievalStatus.SCOPE_MISMATCH}:

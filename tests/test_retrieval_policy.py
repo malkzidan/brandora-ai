@@ -61,7 +61,7 @@ def setup(products=None, *, limits=None, handler=None):
     return RetrievalCoordinator(data, limits), calls
 
 
-def retrieve(coordinator, text="what products do you have?", **kwargs):
+def retrieve(coordinator, text="do you have products?", **kwargs):
     product_ids = kwargs.pop("product_ids", ())
     variants = kwargs.pop("variant_references", ())
     return asyncio.run(coordinator.retrieve(RetrievalQuery(text=text, product_ids=product_ids, variant_references=variants),
@@ -392,7 +392,7 @@ def test_deadline_cancels_slow_data_access_and_keeps_no_state():
     coordinator = RetrievalCoordinator(Slow(), RetrievalLimits(max_elapsed_seconds=0.001), clock=lambda: 0.0)
     result = retrieve(coordinator)
     assert result.status == Status.UNAVAILABLE and result.backend_calls == 1 and "timeout" in result.issues
-    assert set(vars(coordinator)) == {"_data", "_limits", "_clock"}
+    assert set(vars(coordinator)) == {"_data", "_limits", "_clock", "_expander"}
 
 
 def test_identical_queries_in_separate_executions_do_not_share_cache():
@@ -459,7 +459,7 @@ def test_concurrent_customers_have_separate_call_budgets_cache_and_scope(same_bu
         assert calls[0][1] == SCOPE and calls[1][1] == other
         first.candidates[0].attributes["material"] = "changed"
         assert second.candidates[0].attributes["material"] == "Cotton"
-        assert set(vars(coordinator)) == {"_data", "_limits", "_clock"}
+        assert set(vars(coordinator)) == {"_data", "_limits", "_clock", "_expander"}
     asyncio.run(run())
 
 

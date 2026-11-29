@@ -14,6 +14,7 @@ from ..schemas.response import E03Intent, ReviewReason
 from ..pipeline.price_comparison import compare_verified_pair
 from ..schemas.backend import InventoryState
 from ..schemas.backend import ExpectedScope
+from ..data.query_expansion import CatalogQueryExpander
 from .understanding import ConversationInterpreter, Selection, Understood, declines_selection, asks_stock_quantity
 
 
@@ -64,6 +65,8 @@ class ChatSession:
         self._data, self._responder = data, responder
         self.selection = initial_selection or Selection()
         self._repeat_current_price=repeat_current_price
+        client = getattr(interpreter, 'client', None)
+        self._expander = CatalogQueryExpander(client, interpreter.settings) if client is not None else None
         self._lock = asyncio.Lock()
 
     async def reset(self):
@@ -76,7 +79,8 @@ class ChatSession:
             pipeline = StandalonePipeline(self._data, self._responder, planner=ConversationPlanner(
                 understood,self.selection,repeat_current_price=self._repeat_current_price,
                 allow_stock_quantity_disclosure=(asks_stock_quantity(text) and
-                    str(self.scope.business_id) in self.interpreter.settings.stock_quantity_disclosure_businesses)))
+                    str(self.scope.business_id) in self.interpreter.settings.stock_quantity_disclosure_businesses)),
+                expander=self._expander)
             execution = await pipeline.execute(understood.inquiry, scope=self.scope,
                 message_id=message_id or uuid4(), context_token=context_token, prepare_history=False)
             # Intent, language and quantity are semantic customer requests, not
@@ -93,7 +97,7 @@ class ChatSession:
                 alternatives=(tuple((key,tuple(values)) for key,values in understood.inquiry.option_alternatives.items())
                               if understood.meaning.act=="compare" else ())
                 self.selection = Selection(products, options, understood.meaning.quantity,alternatives)
-            elif understood.meaning.act != "other":
+            elif understood.meaning.act != "other" or understood.inquiry.intent_hint == "PRODUCT_GUESS":
                 self.selection = Selection()
             elif declines_selection(text):
                 self.selection = Selection()

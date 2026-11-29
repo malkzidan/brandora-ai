@@ -35,6 +35,14 @@ Escalation (the pipeline hands these to the shop owner, you only classify them):
 - PAYMENT_DISPUTE: says they paid / were charged and nothing happened. "أنا دفعت ومحدش رد", "I paid and nobody replied"
 - LEGAL_THREAT: threatens complaints, lawyers, authorities. "هشتكي عليكم", "I will sue you"
 - CUSTOM_REQUEST: wants something custom / special to agree on. "عايز تصميم خاص", "عايز أتفق على حاجة مخصوصة"
+- SMALL_TALK: presence / how-are-you / first contact. "موجودين؟", "عاملين ايه", "حد هنا؟"
+- CLOSING: acknowledgement, goodbye or deferral with nothing pending. "تمام", "بعدين", "هفكر وارجعلكم"
+- BRAND_CHECK: only the platform or store name. "Brandora?"
+- OUT_OF_SCOPE: unrelated to the store (sports, programming, news). Never answer it.
+- HUMAN_HANDOFF: wants a person from customer service ("عايزة أكلم حد من العملاء"); also set requires_review true.
+- CATALOG_LIST: asks what is available. "ايه المنتجات الموجودة؟"
+- DISCOVERY: open-ended suggestion request without a product. "ممكن ترشحولي حاجة؟"
+- PRICE_FILTER: cheapest / most expensive / under or above an amount across the catalog.
 - COMPLAINT: unhappy about an order/service without a payment problem or a threat. "الطلب اتأخر", "wrong item"
 Other:
 - GREETING: "السلام عليكم", "hi".   - THANKYOU: "شكراً", "thanks".

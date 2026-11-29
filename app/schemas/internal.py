@@ -32,6 +32,15 @@ class Intent(str, Enum):
     PAYMENT_DISPUTE = "PAYMENT_DISPUTE"    # "أنا دفعت ومحدش رد"          -> owner review
     LEGAL_THREAT = "LEGAL_THREAT"          # "هشتكي عليكم"                -> owner review
     CUSTOM_REQUEST = "CUSTOM_REQUEST"      # "عايز تصميم خاص"             -> owner review
+    # conversational intents that never need product retrieval (Layer 1 rules / Layer 2 classifier)
+    SMALL_TALK = "SMALL_TALK"              # "عاملين ايه" / "موجودين؟" / "👋"
+    CLOSING = "CLOSING"                    # "تمام" / "بعدين" / "مش محتاجة حاجة" (no active context)
+    BRAND_CHECK = "BRAND_CHECK"            # "Brandora?"
+    OUT_OF_SCOPE = "OUT_OF_SCOPE"          # football, code, anything unrelated to the store
+    HUMAN_HANDOFF = "HUMAN_HANDOFF"        # "عايزة أكلم حد من العملاء"   -> owner review
+    CATALOG_LIST = "CATALOG_LIST"          # "ايه المنتجات الموجودة؟"
+    DISCOVERY = "DISCOVERY"                # "ممكن ترشحولي حاجة؟" / "عايزة حاجة للبيت"
+    PRICE_FILTER = "PRICE_FILTER"          # "ايه أرخص حاجة؟" / "المنتجات اللي أقل من 300"
 
     @classmethod
     def _missing_(cls, value: object) -> "Intent | None":
@@ -44,7 +53,8 @@ class Intent(str, Enum):
 Intent.FOLLOW_UP = Intent.ORDER_STATUS  # type: ignore[attr-defined]
 
 # Intents the owner must see immediately: the response carries requiresReview=true.
-OWNER_REVIEW_INTENTS = frozenset({Intent.PAYMENT_DISPUTE, Intent.LEGAL_THREAT, Intent.CUSTOM_REQUEST})
+OWNER_REVIEW_INTENTS = frozenset({Intent.PAYMENT_DISPUTE, Intent.LEGAL_THREAT, Intent.CUSTOM_REQUEST,
+                                  Intent.HUMAN_HANDOFF})
 
 
 class FaqTopic(str, Enum):
@@ -103,6 +113,14 @@ INTENT_TO_E03 = {
     Intent.PAYMENT_DISPUTE: E03Intent.OTHER,
     Intent.LEGAL_THREAT: E03Intent.OTHER,
     Intent.CUSTOM_REQUEST: E03Intent.OTHER,
+    Intent.SMALL_TALK: E03Intent.OTHER,
+    Intent.CLOSING: E03Intent.OTHER,
+    Intent.BRAND_CHECK: E03Intent.OTHER,
+    Intent.OUT_OF_SCOPE: E03Intent.OTHER,
+    Intent.HUMAN_HANDOFF: E03Intent.OTHER,
+    Intent.CATALOG_LIST: E03Intent.INQUIRY,
+    Intent.DISCOVERY: E03Intent.INQUIRY,
+    Intent.PRICE_FILTER: E03Intent.INQUIRY,
 }
 
 

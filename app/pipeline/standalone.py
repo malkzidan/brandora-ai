@@ -132,7 +132,8 @@ class StandalonePipeline:
     def __init__(self, data: BackendDataAccess, generator: EvidenceResponder, *,
                  planner: EvidencePlanner | None = None, limits: ExecutionLimits | None = None,
                  history_limits: HistoryLimits | None = None, retrieval_limits: RetrievalLimits | None = None,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic, expander=None):
+        self._expander = expander   # optional CatalogQueryExpander for English / Franco product words
         self._data, self._generator = data, generator
         self._planner = planner or EvidencePlanner()
         self._limits = limits or ExecutionLimits()
@@ -222,7 +223,7 @@ class StandalonePipeline:
                 if history_failure in _AUTH:
                     retrieved = failure(history_failure, history_failure.value)
                 else:
-                    retrieved = await RetrievalCoordinator(data, self._retrieval_limits, self._clock).retrieve(
+                    retrieved = await RetrievalCoordinator(data, self._retrieval_limits, self._clock, self._expander).retrieve(
                         query, scope=binding.scope, context_token=context_token,
                         history=prepared.prepared if prepared else None, history_scope=binding.scope if prepared else None)
                 stages.append("retrieval")

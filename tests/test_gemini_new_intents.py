@@ -23,7 +23,7 @@ def history_cancel():
 def test_router_schema_has_every_intent_once_no_defaults_and_the_new_fields():
     d = tr.t_schema(genai.Client(api_key="k")._api_client, RouterResult).model_dump(exclude_none=True, mode="json")
     enum = d["properties"]["intents"]["items"]["enum"]
-    assert sorted(enum) == sorted(i.value for i in Intent) and len(enum) == len(set(enum)) == 16
+    assert sorted(enum) == sorted(i.value for i in Intent) and len(enum) == len(set(enum)) == 24
     assert json.dumps(d).count('"default"') == 0 and d["required"] == ["intents", "confidence"]
     for field in ("max_price", "faq_id", "requires_review", "confirmation", "order_reference"):
         assert field in d["properties"], field

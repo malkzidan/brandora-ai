@@ -79,7 +79,8 @@ def clauses_for(plan):
     compile_manifest(plan, GroundingLimits())
     if (plan.requires_review and not stock_review(plan)) or plan.resolution in {Resolution.SIMPLE_RESPONSE,Resolution.UNSUPPORTED,
             Resolution.UNAVAILABLE,Resolution.INVALID,Resolution.AUTHORIZATION_FAILED,Resolution.SCOPE_MISMATCH,
-            Resolution.BUSINESS_INFO} or not plan.products:
+            Resolution.BUSINESS_INFO,Resolution.CATALOG_LISTING,Resolution.OUT_OF_STOCK,Resolution.NO_MATCH_EXHAUSTED,
+            Resolution.NO_MATCH_PARTIAL} or not plan.products:
         return (), ()
     ar = plan.language == "ar"
     franco = plan.reply_script == "franco"
@@ -173,8 +174,7 @@ def clauses_for(plan):
         questions.append(("anhi ekhteyar ynasebak?","t7eb anhi ekhteyar?") if franco else (f"أنهي {label} يناسبك أكتر؟",f"تميل لأنهي {label}؟") if ar
                          else (f"Which {label} do you prefer?",f"Which {label} would you like?"))
     if plan.comparison and len(matched) < 2:
-        add("مش كل البدائل المطلوبة اتأكدت؛ مش معنى كده إنها مش موجودة" if ar
-            else "Not all requested alternatives could be verified; this doesn't prove they are absent", "incomplete")
+        add("مش لاقي كل البدائل المطلوبة" if ar else "I couldn't find all the requested alternatives", "incomplete")
     if plan.intent == E03Intent.PURCHASE_INTENT:
         q = plan.requested_quantity
         if q is not None:
@@ -190,8 +190,6 @@ def clauses_for(plan):
                     else "Final availability needs confirmation", "availability_caveat")
         else:
             questions.append(("mehtag kam ket3a?","t7eb kam ket3a?") if franco else ("محتاج كام قطعة؟","تحب كام قطعة؟") if ar else ("How many would you like?","What quantity would you like?"))
-    if "variant_search_incomplete" in plan.limitations or "partial_catalog_not_globally_unique" in plan.limitations:
-        add("ممكن يكون فيه اختيارات تانية لسه ما اتأكدتش منها" if ar else "There may be other options I haven't confirmed yet", "partial")
     return tuple(clauses),tuple(questions)
 
 

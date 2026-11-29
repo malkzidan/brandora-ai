@@ -66,7 +66,7 @@ def test_missing_policy_is_review_without_false_contact_claim(harness):
     harness.backend.business_info[1]['settings']['returnPolicy'] = None
     result = send(harness, 'سياسة الاسترجاع ايه؟')
     assert result['requiresReview'] is True
-    assert result['reply'] == 'مش متأكد من المعلومة دي، هسأل صاحب المحل ويرد عليك.'
+    assert result['reply'] == 'معنديش معلومة مؤكدة عن ده دلوقتي.'
     assert 'تم التواصل' not in result['reply'] and result['orderCandidate'] is None
 
 
