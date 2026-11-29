@@ -255,7 +255,10 @@ class HistoryService:
             boundary=_timestamp(page.beforeMessageCreatedAt)
             if boundary is None or not page.snapshot.strip():
                 return result(HistoryCoverage.UNAVAILABLE,"invalid_history_boundary",RetrievalStatus.INVALID)
-            current_metadata=(page.snapshot,boundary,page.pagination.totalCount)
+            checkout = getattr(page, 'orderDraft', None)
+            current_metadata=(page.snapshot,boundary,page.pagination.totalCount,
+                              'orderDraft' in page.model_fields_set,
+                              checkout.model_dump_json() if checkout is not None else None)
             if metadata is not None and metadata != current_metadata:
                 return result(HistoryCoverage.PARTIAL,"history_snapshot_changed")
             metadata=current_metadata

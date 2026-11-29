@@ -8,6 +8,7 @@ from enum import Enum
 import re
 from typing import Annotated, Generic, Literal, TypeVar
 from uuid import UUID
+from .order_draft import OrderDraft
 
 from pydantic import (
     BaseModel, BeforeValidator, ConfigDict, Field, JsonValue, StrictBool, StrictInt,
@@ -296,6 +297,7 @@ class AuthorizedHistoryPage(BackendModel):
     beforeMessageId: Identifier
     beforeMessageCreatedAt: Annotated[StrictStr,Field(max_length=40)]
     purchaseDraft: PurchaseDraft | None = None
+    orderDraft: OrderDraft | None = None
     snapshot: Annotated[StrictStr,Field(min_length=1,max_length=128)]
     order: Literal["createdAt_desc_id_desc"]
     complete: StrictBool

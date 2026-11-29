@@ -12,10 +12,12 @@ from ..pipeline.evidence_planner import Resolution
 from ..data.search import search_terms
 from ..data.routing import route_current_inquiry
 from ..schemas import Intent
+from ..schemas.order_draft import is_checkout_confirmation
 from .understanding import Selection, rules_meaning
 
 
 def draft_action(text):
+    original = text
     text = normalize(text)
     discount_request = bool(re.search(r'(?:can i|could i|give me|i want|please).{0,40}discount|discount please|(?:ممكن|عايز|عايزه|عاوز|عاوزه).{0,30}خصم|خصم لو سمحت', text))
     if any(intent in {Intent.GENERAL_INFO, Intent.RETURNS_POLICY} for intent in route_current_inquiry(text).intents) and not discount_request:
@@ -28,7 +30,7 @@ def draft_action(text):
     # applies when it is clearly directed at the currently presented order.
     # The canonical contract still emits a read-only candidate; Backend remains
     # responsible for any persisted order and owner-review decision.
-    if re.search(r"(?:^|\s)(?:yes|yeah|yep|ok|okay|confirm|confirmed|approve|تمام|ايوه|أيوه|اه|آه|موافق|اكدي|أكدي|اتفقنا|ماشي يلا ابعت|توكلنا على الله|توكلنا علي الله|زي الفل ابعت)(?:\s|$)", text):
+    if is_checkout_confirmation(original):
         return 'confirm'
     if re.search(r"\b(?:clear|remove) all (?:items|products)\b|امسح كل (?:المنتجات|العناصر)", text):
         return 'clear'
@@ -75,9 +77,11 @@ class DraftCart:
             if not parent.isActive or not selected.isActive or selected.effectivePrice is None or not variant_options_valid(parent, selected):
                 self.invalid = True
                 return
-            self.items[item.variantId] = SuggestedItem.model_validate(item.model_dump())
+            self.items[item.variantId] = SuggestedItem(productId=item.productId, variantId=item.variantId, quantity=item.quantity)
             self.labels[item.variantId] = set(search_terms(parent.name + ' ' + ' '.join(selected.optionValues.values())))
-            self.products[parent.id] = parent
+            # The separately attested variant need not be in the embedded first page.
+            variants = [v for v in parent.variants if v.id != selected.id] + [selected]
+            self.products[parent.id] = parent.model_copy(update={"variants": variants})
 
     def _target(self, text):
         words = set(search_terms(text))
@@ -180,9 +184,9 @@ class DraftCart:
             candidate = SuggestedOrder(items=list(self.items.values()), discountRequest=discount)
             payload['intent'] = E03Intent.PURCHASE_INTENT.value
             if action == 'confirm':
-                payload['reply'] = ('تمام يا فندم، سجلت موافقتك على تفاصيل الطلب وهنبعتها للمراجعة النهائية من المتجر.'
+                payload['reply'] = ('هراجع تفاصيل الطلب قبل تسجيله؛ تأكيد الاستلام بيكون بعد نتيجة المتجر.'
                                     if turn.understanding.meaning.language == 'ar' else
-                                    'Thanks, I recorded your confirmation and sent the order details for the store’s final review.')
+                                    'I will check the order details before registration; creation must be confirmed by the store Backend.')
             elif action in {'remove', 'discount'}:
                 payload['reply'] = ('تم تحديث مسودة الاختيارات فقط؛ أي خصم يحتاج موافقة المالك ولم يتم تغيير سعر أو طلب فعلي.'
                                     if turn.understanding.meaning.language == 'ar' else

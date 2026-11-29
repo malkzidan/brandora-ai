@@ -12,6 +12,8 @@ from typing import Any, Mapping
 from uuid import UUID
 
 import httpx
+from pydantic import TypeAdapter, ValidationError
+from ..schemas.order_draft import CheckoutConfirmation, CheckoutResult
 
 
 class BackendClientError(Exception):
@@ -38,10 +40,12 @@ _TOOLS = {
     "get_conversation_history": ({"conversationId"}, {"limit", "offset"}),
     "get_business_info": (set(), set()),
 }
+_READ_TOOLS = frozenset(_TOOLS)
+_TOOLS["confirm_customer_order"] = ({"draftRevision", "confirmationSnapshot", "items", "customerName", "customerPhone", "shippingAddress", "notes"}, set())
 
 _MAX_SAFE_INTEGER = 2**53 - 1
 PRODUCT_TOOLS = frozenset({"get_products", "get_product_details", "get_product_variants", "get_variant_details"})
-CONVERSATION_TOOLS = PRODUCT_TOOLS | {"get_conversation_history", "get_business_info"}
+CONVERSATION_TOOLS = PRODUCT_TOOLS | {"get_conversation_history", "get_business_info", "confirm_customer_order"}
 
 
 def _uuid(value: Any) -> bool:
@@ -61,7 +65,11 @@ def _token(value: str) -> bool:
 
 
 class BackendClient:
-    """Call only the six approved read-only tools; never retry requests.
+    """Six read tools by default; canonical checkout is explicitly enabled.
+
+    The only write operation requests a pending order under signed customer
+    context. Owner decisions, stock and catalog mutations remain unavailable.
+    Never retry transport requests automatically.
 
     ``transport`` supports offline tests with httpx.MockTransport. Redirects and
     environment proxy configuration are disabled to avoid forwarding tokens.
@@ -89,7 +97,7 @@ class BackendClient:
             raise ValueError("Backend base URL must be an HTTP(S) origin")
         if url.scheme == "http" and url.host not in {"localhost", "127.0.0.1", "::1"}:
             raise ValueError("Nonlocal Backend origins require HTTPS")
-        self._allowed_tools = frozenset(_TOOLS) if allowed_tools is None else frozenset(allowed_tools)
+        self._allowed_tools = _READ_TOOLS if allowed_tools is None else frozenset(allowed_tools)
         if not self._allowed_tools or not self._allowed_tools <= _TOOLS.keys():
             raise ValueError("Invalid Backend tool allowlist")
         if not _token(service_token):
@@ -113,6 +121,8 @@ class BackendClient:
             raise ValueError("Backend arguments must be a mapping")
         required, optional = _TOOLS[tool]
         args = dict(arguments)
+        if tool == "confirm_customer_order":
+            return CheckoutConfirmation.model_validate(args).model_dump(mode="json")
         if not required <= args.keys() or args.keys() - required - optional:
             raise ValueError("Invalid Backend tool arguments")
         for key in required:
@@ -196,6 +206,13 @@ class BackendClient:
                 or not isinstance(envelope.get("data"), dict)):
             raise BackendResponseError("Invalid Backend response envelope")
         data = envelope["data"]
+        if tool == "confirm_customer_order":
+            try:
+                if type(data.get("created")) is not bool:
+                    raise ValueError("Invalid checkout result")
+                TypeAdapter(CheckoutResult).validate_python(data)
+            except (ValidationError, ValueError):
+                raise BackendResponseError("Invalid checkout result") from None
         if _TOOLS[tool][1]:
             BackendClient._validate_page(data, args)
         return envelope
@@ -243,3 +260,6 @@ class BackendClient:
 
     async def get_business_info(self, *, context_token: str) -> dict[str, Any]:
         return await self.call_tool("get_business_info", {}, context_token=context_token)
+
+    async def confirm_customer_order(self, arguments: dict[str, Any], *, context_token: str) -> dict[str, Any]:
+        return await self.call_tool("confirm_customer_order", arguments, context_token=context_token)

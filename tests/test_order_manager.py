@@ -42,12 +42,19 @@ def test_modify_invalidates_confirmation_snapshot():
 
 
 def test_confirm_requires_complete_draft_and_prepares_backend_payload():
-    confirmed, payload = OrderManager.confirm(draft())
-    assert confirmed.stage == OrderStage.CONFIRMED
-    assert confirmed.confirmationSnapshot
+    current = draft().model_copy(update={"confirmationSnapshot": "a" * 64})
+    confirmed, payload = OrderManager.confirm(current)
+    assert confirmed.stage == OrderStage.CONFIRMING
+    assert confirmed.confirmationSnapshot == "a" * 64
+    assert confirmed.revision == current.revision
     assert payload["items"][0]["quantity"] == 2
     assert "unitPrice" not in payload
     assert "total" not in payload
+
+
+def test_confirm_cannot_invent_a_backend_snapshot():
+    with pytest.raises(ValueError, match="Backend snapshot"):
+        OrderManager.confirm(draft())
 
 
 def test_cancel_clears_items_without_creating_order():

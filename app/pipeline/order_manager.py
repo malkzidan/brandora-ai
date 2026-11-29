@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 from decimal import Decimal
-from hashlib import sha256
 from typing import Iterable
 
 from ..schemas.order_draft import OrderDraft, OrderDraftItem, OrderStage
@@ -59,13 +58,12 @@ class OrderManager:
 
     @classmethod
     def confirm(cls, draft: OrderDraft) -> tuple[OrderDraft, dict]:
-        current = cls.collecting_or_confirming(draft)
+        current = draft
         if current.stage != OrderStage.CONFIRMING or cls.missing(current):
             raise ValueError("Checkout confirmation requires all draft fields")
-        snapshot = sha256(repr(cls.summary(current)).encode("utf-8")).hexdigest()
-        confirmed = current.model_copy(update={"stage": OrderStage.CONFIRMED,
-                                               "confirmationSnapshot": snapshot,
-                                               "revision": current.revision + 1})
+        if not current.confirmationSnapshot:
+            raise ValueError("Checkout confirmation requires the Backend snapshot")
+        confirmed = current  # Only a successful Backend result can advance this stage.
         # This payload is deliberately a preparation object. The Backend must
         # independently resolve IDs, prices, stock, customer scope and totals.
         payload = {
@@ -75,7 +73,7 @@ class OrderManager:
             "customerPhone": confirmed.customerPhone,
             "shippingAddress": confirmed.shippingAddress,
             "notes": confirmed.notes,
-            "confirmationSnapshot": snapshot,
+            "confirmationSnapshot": current.confirmationSnapshot,
         }
         return confirmed, payload
 

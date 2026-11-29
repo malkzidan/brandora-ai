@@ -13,6 +13,7 @@ from ..schemas.backend import (
     BusinessInformation, ExpectedScope, HistoryMessage, Page, Product, AuthorizedHistoryPage,
     ProductVariant, RetrievalOutcome, RetrievalStatus, ToolEnvelope,
 )
+from ..schemas.order_draft import CheckoutConfirmation, CheckoutResult
 
 T = TypeVar("T")
 
@@ -154,3 +155,14 @@ class BackendDataAccess:
                                 context_token: str) -> RetrievalOutcome[BusinessInformation]:
         return await self._read("get_business_info", (), context_token=context_token,
                                 data_type=BusinessInformation, check=lambda info: _same(info.business.id, scope.business_id))
+
+    async def confirm_customer_order(self, arguments: dict, *, scope: ExpectedScope,
+                                     context_token: str):
+        if scope.customer_id is None or scope.conversation_id is None:
+            return RetrievalOutcome(status=RetrievalStatus.SCOPE_MISMATCH, error="scope_mismatch")
+        try:
+            payload = CheckoutConfirmation.model_validate(arguments).model_dump(mode="json")
+        except ValidationError:
+            return RetrievalOutcome(status=RetrievalStatus.INVALID, error="invalid_arguments")
+        return await self._read("confirm_customer_order", (payload,), context_token=context_token,
+                                data_type=CheckoutResult, check=lambda result: None)
