@@ -1,16 +1,19 @@
+# Environments & Secrets
 .env
+.env.*
+!.env.example
+env.local
 .venv/
+.venv*/
 venv/
-env/
+
+# Python & Pytest Caches
 __pycache__/
 *.py[cod]
 .pytest_cache/
-.mypy_cache/
-.ruff_cache/
-*.log
-.DS_Store
-.idea/
-.vscode/
-.env.local
-.secrets/
-*.env.part
+.pytest*/
+
+# Temporary test outputs
+project_tree.txt
+*results*.txt
+checklist_results.md
