@@ -3,6 +3,7 @@ import asyncio
 from dataclasses import dataclass, field
 from enum import Enum
 import math
+import re
 import time
 from typing import Callable
 from uuid import UUID
@@ -234,11 +235,29 @@ class RetrievalCoordinator:
                        history: PreparedHistory | None = None,
                        history_scope: ExpectedScope | None = None) -> RetrievalResult:
         execution = _Execution(self._data, self._limits, self._clock, scope, context_token, query)
+        hint = query.intent_hint
+        if hint in {"IMAGE_REQUEST", "SIMPLIFY", "INCOMPLETE_CONTACT", "CALLBACK_REQUEST", "BROAD_PURCHASE"}:
+            return execution.result(RetrievalDecision.SKIP)
+        if hint in {"GUIDED_CHOICE", "BEST_SELLER", "SET_CONTENTS", "COMPOUND_PRODUCTS"}:
+            try:
+                await self._pages(execution, lambda _: False)
+            except _Stop:
+                pass
+            return execution.result(RetrievalDecision.CATALOG)
+        if hint == "PRICE_AND_DELIVERY":
+            try:
+                await self._discover(execution, query.text)
+                await execution.fetch("get_business_info")
+            except _Stop:
+                pass
+            return execution.result(RetrievalDecision.PRODUCTS)
         intent = inquiry_intent(query)
         entities = extract_entities(query.text)
         text = normalize(query.text)
         selectors = list(query.product_ids) + [ref.product_id for ref in query.variant_references]
         followup = is_contextual_followup(query.text)
+        if query.intent_hint in {"INVALID_QUANTITY", "WHICH_PRODUCT"} and not selectors:
+            return execution.result(RetrievalDecision.SKIP)
         if intent in _NO_RETRIEVAL and not selectors and not query.option_values:
             return execution.result(RetrievalDecision.SKIP)   # greetings, closings, handoff, out-of-scope: no Backend call
         if intent == Intent.BRAND_CHECK:
@@ -247,6 +266,17 @@ class RetrievalCoordinator:
             except _Stop:
                 pass
             return execution.result(RetrievalDecision.BUSINESS)
+        if query.intent_hint == "PRODUCT_COMPARISON":
+            from .search import named_comparison
+            try:
+                await self._pages(execution, lambda _: False)
+                for subject in named_comparison(query.text):
+                    matches = best_matches(rank_products([self._terms(subject)], list(execution.sample.values())))
+                    if matches:
+                        execution.focus.append(matches[0].id)
+            except _Stop:
+                pass
+            return execution.result(RetrievalDecision.CATALOG)
         if intent in {Intent.CATALOG_LIST, Intent.DISCOVERY, Intent.PRICE_FILTER}:
             try:
                 await self._catalog(execution, query.text, intent)
@@ -364,12 +394,27 @@ class RetrievalCoordinator:
                 matches = sample
             else:
                 ranked = rank_products([terms], sample)
-                if not ranked and self._expander is not None and sample:
-                    extra = await self._expander.expand(text, self._vocabulary(sample))
-                    if extra:
-                        execution.expanded = True
-                        ranked = rank_products([terms, list(extra)], sample)
-                matches = best_matches(ranked)
+                enumerated = None
+                if not ranked and len(terms) >= 2:
+                    # A conjunction of product types ("bags, candles and bracelets") is an enumeration:
+                    # when no single product covers every word, match each type on its own.
+                    ranked_groups = [rank_products([[term]], sample) for term in terms]
+                    if all(group and group[0][0] >= STRONG_SCORE for group in ranked_groups):
+                        seen_ids, enumerated = set(), []
+                        for group in ranked_groups:
+                            for product in best_matches(group):
+                                if product.id not in seen_ids:
+                                    seen_ids.add(product.id)
+                                    enumerated.append(product)
+                if enumerated is not None:
+                    matches = enumerated
+                else:
+                    if not ranked and self._expander is not None and sample:
+                        extra = await self._expander.expand(text, self._vocabulary(sample))
+                        if extra:
+                            execution.expanded = True
+                            ranked = rank_products([terms, list(extra)], sample)
+                    matches = best_matches(ranked)
             for product in matches:
                 execution.products.setdefault(product.id, product)
 

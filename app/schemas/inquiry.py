@@ -23,7 +23,11 @@ class Inquiry(BackendModel):
     option_alternatives: Mapping[StrictStr, tuple[StrictStr, ...]] = Field(default_factory=dict, max_length=2, repr=False, validate_default=True)
     # Set by Layer 1 / the Layer 2 classifier when the intent is already decided (never by a customer-controlled string).
     intent_hint: Literal["GREETING", "THANKYOU", "SMALL_TALK", "CLOSING", "BRAND_CHECK", "OUT_OF_SCOPE", "HUMAN_HANDOFF",
-                         "CATALOG_LIST", "DISCOVERY", "PRICE_FILTER", "GENERAL_INFO", "COMPLAINT", "UNKNOWN", "PRODUCT_GUESS"] | None = None
+                           "CATALOG_LIST", "DISCOVERY", "PRICE_FILTER", "GENERAL_INFO", "COMPLAINT", "UNKNOWN",
+                           "PRODUCT_GUESS", "INVALID_QUANTITY", "WHICH_PRODUCT", "PRODUCT_COMPARISON",
+                           "GUIDED_CHOICE", "BEST_SELLER", "SET_CONTENTS", "COMPOUND_PRODUCTS",
+                           "PRICE_AND_DELIVERY", "IMAGE_REQUEST", "SIMPLIFY", "INCOMPLETE_CONTACT",
+                           "CALLBACK_REQUEST", "BROAD_PURCHASE"] | None = None
 
     @field_validator("text")
     @classmethod

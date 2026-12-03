@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 from enum import Enum
+import os
 import re
 from typing import Annotated, Literal
 from uuid import UUID
@@ -17,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, BeforeV
 CONFIRMATION_PHRASES = frozenset({
     "نعم", "ايوه", "أيوه", "اكد", "أكد", "تأكيد", "موافق", "تمام", "confirm", "yes",
     "نعم أكد الطلب", "نعم اكد الطلب", "yeah", "yep", "ok", "okay", "confirmed", "approve",
-    "اه", "آه", "اكدي", "أكدي", "اتفقنا", "ماشي يلا ابعت", "توكلنا على الله", "توكلنا علي الله", "زي الفل ابعت",
+    "اه", "آه", "أوكي", "اوكي", "اوكى", "أوكى", "اكدي", "أكدي", "اتفقنا", "ماشي يلا ابعت", "توكلنا على الله", "توكلنا علي الله", "زي الفل ابعت",
 })
 
 
@@ -25,9 +26,29 @@ _CONFIRM_VERBS = frozenset({"اكد", "أكد", "اكدي", "أكدي", "تأك�
 _CONFIRM_FILLER = frozenset({"الطلب", "الاوردر", "الأوردر", "the", "order", "it", "please", "my"})
 
 
+def _confirmation_text(text: str) -> str:
+    return re.sub(r"[.!،؟?]", "", text.strip().lower()).strip()
+
+
+def _strict_backend_confirmation(text: str) -> bool:
+    return _confirmation_text(text) in CONFIRMATION_PHRASES
+
+
+def is_backend_checkout_confirmation(text: str) -> bool:
+    """The persisted customer message must be accepted by the Backend's confirmation check.
+
+    Flexible by default ("أيوه أكد الأوردر"), which needs the Backend patch in backend_patch/. If the Backend is
+    still unpatched, set BACKEND_LOOSE_CONFIRMATION=false to accept only its exact phrase allowlist.
+    """
+    if _strict_backend_confirmation(text):
+        return True
+    return (os.getenv("BACKEND_LOOSE_CONFIRMATION", "true").strip().lower() not in {"0", "false", "no"}
+            and is_checkout_confirmation(text))
+
+
 def is_checkout_confirmation(text: str) -> bool:
-    cleaned = re.sub(r"[.!،؟?]", "", text.strip().lower()).strip()
-    if cleaned in CONFIRMATION_PHRASES:
+    cleaned = _confirmation_text(text)
+    if _strict_backend_confirmation(text):
         return True
     # "أيوه تمام أكد الطلب": only yes-words and filler around an explicit confirm verb. Anything with other
     # content ("تمام بس غير اللون", "أكد الطلب بس عايز خصم") still goes through the normal draft flow.
