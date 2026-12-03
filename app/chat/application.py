@@ -75,6 +75,7 @@ class ChatSession:
 
     async def send(self, text: str, *, context_token: str, message_id=None,prepared_understanding=None) -> ChatTurn:
         async with self._lock:
+            previous_shown = self.selection.shown
             understood = prepared_understanding or await self.interpreter.understand(text, self.selection)
             pipeline = StandalonePipeline(self._data, self._responder, planner=ConversationPlanner(
                 understood,self.selection,repeat_current_price=self._repeat_current_price,
@@ -108,8 +109,29 @@ class ChatSession:
                 # An unresolved new topic must not leave an old purchase ready
                 # for an accidental subsequent "one of it" reference.
                 self.selection = Selection()
+            self.selection = replace(self.selection, shown=self._shown_after(execution, previous_shown))
             tools = tuple(dict.fromkeys(out.envelope.tool for out in execution.retrieval.evidence if out.envelope))
             return ChatTurn(execution, understood, tools)
+
+    @staticmethod
+    def _shown_after(execution, previous_shown):
+        """The ordered list of products this reply put in front of the customer, else the list they last saw.
+
+        Ordinals ("the first one") refer to it. It is rebuilt from fresh Backend products and the plan's own
+        display order, never from assistant prose.
+        """
+        plan, retrieval = execution.plan, execution.retrieval
+        if retrieval.failure is not None:
+            return previous_shown
+        if plan.resolution == Resolution.CATALOG_LISTING and plan.products and retrieval.catalog_sample:
+            by_id = {p.id: p for p in retrieval.catalog_sample}
+            listed = tuple(by_id[fact.product_id].model_copy(deep=True) for fact in plan.products
+                           if fact.product_id in by_id)
+            if len(listed) > 1:
+                return listed
+        elif len(retrieval.candidates) > 1:
+            return tuple(p.model_copy(deep=True) for p in retrieval.candidates)
+        return previous_shown
 
 
 class ConversationPlanner(EvidencePlanner):
@@ -123,8 +145,8 @@ class ConversationPlanner(EvidencePlanner):
     def plan(self, inquiry, result, history=None):
         plan = super().plan(inquiry, result, history)
         if declines_selection(inquiry.text):
-            reply = ("تمام، نسيب الاختيار ده. تحب تشوف حاجة تانية؟" if self._meaning.language == "ar"
-                     else "Okay, we'll leave that option. Would you like to look at something else?")
+            reply = ("تمام، نسيب الاختيار ده. لو احتجت أي حاجة أنا موجود." if self._meaning.language == "ar"
+                     else "Okay, we'll leave that option. Let me know if you need anything.")
             return replace(plan, intent=E03Intent.OTHER, language=self._meaning.language,
                            resolution=Resolution.SIMPLE_RESPONSE, requires_clarification=False,
                            requested_quantity=None, statements=(GroundedStatement("hard_rule", reply,

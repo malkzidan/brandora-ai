@@ -147,10 +147,23 @@ def clauses_for(plan):
             parts = [("باللون " if k.lower() in {"color","colour"} or k in {"اللون","لون"} else "") + option_label([(k,val)], plan.language)
                      for k,val in shared.items()]
             text = f"عندنا {product.name} {' '.join(parts)}: {text}"
+        elif index == 0 and len(matched) > 1 and not plan.comparison and product.name not in text:
+            text = f"{product.name}: {text}"   # variants that differ only by a code/option must still say which product they belong to
         add(text,"variant")
-        if plan.requested_quantity is not None and v.recorded_quantity is not None and plan.requested_quantity > v.recorded_quantity:
+        if (plan.requested_quantity is not None and v.recorded_quantity is not None and plan.requested_quantity > v.recorded_quantity
+                and len(matched) == 1):   # with several variants the total-stock sentence below says it once
             add("el kammiya mesh metaha bel kamel delwa2ty" if franco else "الكمية دي مش متاحة بالكامل حاليًا" if ar
                 else "the full requested quantity is not currently available", "quantity_unavailable")
+    exceeded = False
+    if (plan.intent == E03Intent.PURCHASE_INTENT and plan.requested_quantity is not None and len(matched) > 1
+            and all(v.recorded_quantity is not None for v in matched)):
+        total = sum(v.recorded_quantity for v in matched if v.inventory == InventoryState.RECORDED_POSITIVE)
+        exceeded = plan.requested_quantity > total
+        if exceeded:   # the request cannot be met even across every listed variant
+            detail = (f" (المتاح {total} قطعة)" if ar else f" (available: {total})") if plan.allow_stock_quantity_disclosure else ""
+            add(f"el kammiya el matloba {plan.requested_quantity} aktar men el metah delwa2ty" if franco
+                else f"الكمية المطلوبة ({plan.requested_quantity}) أكتر من المتاح حاليًا{detail}" if ar
+                else f"The requested quantity ({plan.requested_quantity}) exceeds what is currently available{detail}", "quantity_exceeds_stock")
     if len(matched) > 6:
         add("فيه اختيارات تانية كمان؛ المعروض هنا جزء منها" if ar
             else "More verified variants exist; these are only some of them", "more_options")
@@ -167,7 +180,7 @@ def clauses_for(plan):
     elif plan.comparison and plan.comparison_metric == "price":
         add("el far2 mehtag se3r mo2akkad lel ekhteyareen" if franco else "محتاج سعر مؤكد لكل بديل مطلوب عشان أقارن بينهم" if ar
             else "A confirmed price for each requested alternative is needed for comparison", "comparison_unverified")
-    if len(matched) > 1 and comparison is None:
+    if len(matched) > 1 and comparison is None and any(v.inventory != InventoryState.RECORDED_ZERO for v in matched):
         keys = [key for key,_ in product.declared_options if len({dict(v.option_values).get(key) for v in matched}) > 1]
         readable = {"color":"لون", "colour":"لون", "size":"مقاس"}
         label = " / ".join(readable.get(k,k) for k in keys) if ar else " / ".join(keys)
@@ -178,7 +191,7 @@ def clauses_for(plan):
     if plan.intent == E03Intent.PURCHASE_INTENT:
         q = plan.requested_quantity
         if q is not None:
-            if len(matched) != 1:
+            if len(matched) != 1 and not exceeded:
                 add(f"el matloob {q} ket3a" if franco else f"الكمية المطلوبة مبدئيًا {q} قطع" if ar
                     else f"Requested quantity: {q}", "purchase")
             if stock_review(plan):

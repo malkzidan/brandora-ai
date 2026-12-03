@@ -24,6 +24,8 @@ _CHARS = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا", "ى": "�
                         "گ": "ك", "پ": "ب", "ڤ": "ف", "چ": "ج"})
 _REPEAT = re.compile(r"([^\W\d_])\1{2,}")  # letters only: "شكراااا" -> "شكرا", but 9999 stays
 _SPACES = re.compile(r"\s+")
+_DIMENSION = re.compile(r"(?<!\w)(\d+)\s*[xX×]\s*(\d+)(?:\s*(?:cm|سم))?(?!\w)")
+_DIMENSION_TOKEN = re.compile(r"\d+x\d+")
 
 
 def norm_token(token: str) -> str:
@@ -35,6 +37,7 @@ def norm_token(token: str) -> str:
 def normalize(text: str) -> str:
     """Whole-string normalisation (for regexes / FAQ keyword matching)."""
     t = norm_token(text)
+    t = _DIMENSION.sub(r"\1x\2", t)
     t = re.sub(r"[^\w\s#]", " ", t)
     return _SPACES.sub(" ", t).strip()
 
@@ -160,6 +163,18 @@ VERB_STEMS = ("عايز", "عاوز", "عوز", "محتاج", "نفسي", "اط�
               # change / cancel verbs are never a product name
               "اغير", "اعدل", "نغير", "نعدل", "غير", "عدل", "تغيير", "تعديل", "الغي", "كنسل")
 
+_ORDER_FILLER_MARK = (r"(?:الاسم|اسمي|انا اسمي|العنوان|عنواني|رقمي|رقم (?:الهاتف|التليفون|الموبايل|تليفوني|موبايلي)|تليفوني|موبايلي|"
+                      r"ملحوظه|ملاحظات|my name is|name is|address is|my address|my phone|my number|phone number|notes?)")
+_ORDER_FILLER = re.compile(_ORDER_FILLER_MARK + r".*?(?=" + _ORDER_FILLER_MARK + r"|$)", re.S | re.I)
+_PHONE = re.compile(r"(?<!\d)(?:\+?20|0)1[0125]\d{8}(?!\d)")
+
+
+def strip_order_filler(text: str) -> str:
+    """Remove checkout slots ("الاسم ملك", "العنوان مدينة نصر", "رقمي 010...") before a catalog search, so customer
+    details never become product words. The slots themselves are read from the original text elsewhere."""
+    return " ".join(_PHONE.sub(" ", _ORDER_FILLER.sub(" ", normalize(text))).split())
+
+
 VERB_EXACT = {"هات", "جيب", "حط"}   # exact only: "هاتف" (phone) must stay a product word
 NOUN_STEMS = {"تيشيرت", "هودي", "بنطلون", "جاكيت", "حزام", "فستان", "كاب", "برجر", "عصير", "جينز"}
 
@@ -241,7 +256,7 @@ def norm_size(value: str | int | None) -> str | None:
 
 
 def tokenize(text: str) -> list[Token]:
-    raw = re.findall(r"[\w#]+", text.translate(_DIGITS))
+    raw = re.findall(r"[\w#]+", _DIMENSION.sub(r"\1x\2", text.translate(_DIGITS)))
     norms = [norm_token(t) for t in raw]
     out: list[Token] = []
     i = 0
@@ -373,7 +388,7 @@ def extract_entities(text: str) -> Entities:
             continue
         if tok.norm in SIZE_MARKERS and i + 1 < n:
             nxt = tokens[i + 1]
-            if nxt.norm in SIZE_TOKENS or nxt.norm in SIZE_WORDS or nxt.norm.isdigit():
+            if nxt.norm in SIZE_TOKENS or nxt.norm in SIZE_WORDS or nxt.norm.isdigit() or _DIMENSION_TOKEN.fullmatch(nxt.norm):
                 ent.size = norm_size(nxt.norm)
                 consumed.update({i, i + 1})
                 continue
@@ -382,7 +397,7 @@ def extract_entities(text: str) -> Entities:
             ent.color = c
             ent.raw_color = tok.orig
             consumed.add(i)
-        elif tok.norm in SIZE_TOKENS or tok.norm in SIZE_WORDS:
+        elif tok.norm in SIZE_TOKENS or tok.norm in SIZE_WORDS or _DIMENSION_TOKEN.fullmatch(tok.norm):
             if ent.size is None:
                 ent.size = norm_size(tok.norm)
             consumed.add(i)
@@ -409,7 +424,7 @@ def extract_entities(text: str) -> Entities:
             elif 25 <= value <= 60 and ent.size is None:
                 ent.size = str(value)
                 consumed.add(i)
-            elif value > 60 and ent.quantity is None and re.search(r"\b" + tok.norm + r"\s*(قطعه|حته|وحده)", normalize(text)):
+            elif value > 60 and ent.quantity is None and re.search(r"\b" + tok.norm + r"\s*(قطعه|قطع|حته|وحده|واحده|واحد|piece|pieces|pcs|unit|units)", normalize(text)):
                 ent.quantity = value
                 consumed.add(i)
 

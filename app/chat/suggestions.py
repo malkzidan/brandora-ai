@@ -157,7 +157,8 @@ class DraftCart:
             return None
         if action == 'add' and variant.variant_id in self.items:
             quantity += self.items[variant.variant_id].quantity
-        if quantity > 100 or (variant.variant_id not in self.items and len(self.items) >= 50):
+        if (quantity > 100 or (variant.recorded_quantity is not None and quantity > variant.recorded_quantity)
+                or (variant.variant_id not in self.items and len(self.items) >= 50)):
             self.invalid = True
             return None
         self.items[variant.variant_id] = SuggestedItem(productId=product.product_id, variantId=variant.variant_id, quantity=quantity)

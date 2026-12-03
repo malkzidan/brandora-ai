@@ -108,8 +108,8 @@ def build_products_router(settings, *, transport=None, model_client=None):
     if (not math.isfinite(settings.integration_timeout_seconds)
             or not 0 < settings.integration_timeout_seconds <= 60):
         raise ConfigError("Integration deadline must be positive and at most 60 seconds")
-    if model_client is None:
-        model_client = ProviderChain([("groq",GroqClient(settings))] if settings.groq_api_key else [],settings)
+    if model_client is None and settings.groq_api_key:
+        model_client = ProviderChain([("groq", GroqClient(settings))], settings)
     interpreter = ConversationInterpreter(model_client,settings)
     responder = NaturalResponder(model_client,settings)
     router = APIRouter()
