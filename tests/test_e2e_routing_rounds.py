@@ -4,7 +4,7 @@ Everything runs the full signed /v2/ai/respond path offline against a handmade-g
 """
 import pytest
 
-from tests.handmade_store import HandmadeHarness
+from tests.handmade_store import HandmadeHarness, HmHarness
 
 HEDGES = ("اتأكدتش", "ممكن يكون فيه اختيارات", "other options I haven't", "مش معنى كده")
 
@@ -67,6 +67,152 @@ def test_return_policy_question_is_not_mistaken_for_politics(h):
     assert "منتجات المتجر" not in h.ask("سياسة الاسترجاع ايه؟")["reply"]
 
 
+@pytest.mark.parametrize(("message", "answer"), [
+    ("السلم عليكم", "وعليكم السلام"),
+    ("السلام عليكم، أخباركم إيه؟", "الحمد لله"),
+    ("لا خالص، مش عايزة", "لو احتجت"),
+])
+def test_report_social_messages_do_not_search_or_sell(h, message, answer):
+    result = h.ask(message)
+    assert answer in result["reply"]
+    assert result["requiresReview"] is False and result["orderCandidate"] is None
+    assert set(tools(h)) <= {"get_conversation_history"} and not h.model_calls
+
+
+@pytest.mark.parametrize("message", ["Hiiii ya", "Halooo", "هيلو", "heyyy there"])
+def test_stretched_greetings_are_social_turns(h, message):
+    result = h.ask(message)
+    assert result["intent"] == "OTHER" and not result["requiresReview"]
+    assert not tools(h) and not h.model_calls
+
+
+@pytest.mark.parametrize("message", [
+    "إيه الفرق بين مكرمية بوهو حائط وسلة قش مزخرفة؟",
+    "Compare مكرمية بوهو حائط and سلة قش مزخرفة",
+])
+def test_named_comparison_shows_only_the_two_grounded_products(h, message):
+    result = h.ask(message)
+    assert "مكرمية بوهو حائط" in result["reply"] and "280" in result["reply"]
+    assert "سلة قش مزخرفة" in result["reply"] and "خلص من المخزون" in result["reply"]
+    assert "شنطة" not in result["reply"] and result["orderCandidate"] is None
+
+
+@pytest.mark.parametrize("message", [
+    "عايزة 0 شنطة", "عايزة ٠ شنطة", "I want 10001 pieces of this bag", "عايزة 101 شنطة", "عايزة -2 شنطة",
+])
+def test_invalid_purchase_quantity_asks_for_a_valid_count(h, message):
+    result = h.ask(message)
+    assert "١٠٠ قطعة" in result["reply"] or "100 pieces" in result["reply"]
+    assert result["orderCandidate"] is None and result["requiresReview"] is False
+    assert set(tools(h)) <= {"get_conversation_history"} and not h.model_calls
+
+
+@pytest.mark.parametrize("size", ["مقاس ٦٠×٨٠", "60 × 80", "60x80", "الكبير", "خليه الكبير", "the larger one"])
+def test_dimensions_resolve_against_the_active_products_declared_sizes(h, size):
+    product = h.backend.products[1][0]
+    product["options"] = {"المقاس": ["40×60 سم", "60×80 سم"]}
+    product["variants"] = product["variants"][:2]
+    for variant, value in zip(product["variants"], product["options"]["المقاس"]):
+        variant["optionValues"] = {"المقاس": value}
+    product["variants"][1].update(unitPrice="365.00", effectivePrice="365.00")
+    product["variantsPagination"]["totalCount"] = len(product["variants"])
+    listed = h.ask(product["name"] + " بكام؟")
+    assert "40×60" in listed["reply"] and "60×80" in listed["reply"]
+    selected = h.ask(size)
+    assert "60×80" in selected["reply"] and "365" in selected["reply"]
+    assert "40×60" not in selected["reply"] and selected["orderCandidate"] is None
+
+
+@pytest.mark.parametrize("message", ["أي ألوان/اختيارات متاحة عندكم؟", "ايه المقاسات؟"])
+def test_option_question_without_an_active_product_asks_for_the_product(h, message):
+    result = h.ask(message)
+    assert result["reply"] == "تقصد أنهي منتج؟"
+    assert result["orderCandidate"] is None and result["requiresReview"] is False
+    assert tools(h) == ["get_conversation_history"] and not h.model_calls
+
+
+def test_incomplete_availability_question_asks_for_clarification_without_a_lookup(h):
+    result = h.ask("عندكم؟ (من غير إيه)")
+    assert "ممكن توضحلي" in result["reply"]
+    assert result["orderCandidate"] is None and not result["requiresReview"]
+    assert tools(h) == [] and not h.model_calls
+
+
+def test_option_question_uses_active_product(h):
+    first, selected = h.conversation("شنطة كروشية شيك صيفي بكام؟", "وفيه ألوان ايه")
+    assert "الأبيض" in first["reply"] and "الأبيض" in selected["reply"]
+    assert selected["orderCandidate"] is None and selected["requiresReview"] is False
+
+
+def test_acknowledgment_with_purchase_keeps_the_active_product_and_variant(h):
+    product = h.backend.products[1][0]
+    h.ask(product["name"] + " بكام؟")
+    result = h.ask("حلو، عايزة اتنين بيج")
+    assert result["orderCandidate"]["items"] == [{
+        "productId": product["id"], "variantId": product["variants"][0]["id"], "quantity": 2,
+    }]
+    added = h.ask("زودي واحدة")
+    assert added["orderCandidate"]["items"] == [{
+        "productId": product["id"], "variantId": product["variants"][0]["id"], "quantity": 3,
+    }]
+    reduced = h.ask("لا خليها واحدة")
+    assert reduced["orderCandidate"]["items"] == [{
+        "productId": product["id"], "variantId": product["variants"][0]["id"], "quantity": 1,
+    }]
+
+
+def test_bracelet_query_matches_catalog_across_language_and_plural_forms():
+    h = HmHarness()
+    product = h.backend.products[1][0]
+    result = h.ask("عندكم اساور")
+    assert product["name"] in result["reply"]
+    result = h.ask("Do you have a colorful bead bracelet?")
+    assert product["name"] in result["reply"]
+
+
+@pytest.mark.parametrize(("message", "answer"), [
+    ("اسم المتجرر ايه", "ركن الحرف اليدوية"),
+    ("اسم البرند ايه", "ركن الحرف اليدوية"),
+    ("انتو اسمكم ايه", "ركن الحرف اليدوية"),
+    ("السلام عليكم، اسم المتجر ايه؟", "وعليكم السلام! اسم المتجر"),
+    ("عنوانكم فين؟", "القاهرة"),
+    ("رقم التليفون ايه", "01012345678"),
+    ("التوصيل للمحافظات بكام؟", "35.00"),
+    ("بتقبلوا كاش؟", "الدفع النقدي"),
+    ("ينفع استرجاع؟", "خلال سبعة أيام"),
+    ("ينفع استلم من الفرع؟", "الاستلام من الفرع غير متاح"),
+    ("مواعيد الشغل النهاردة", "09:00"),
+])
+def test_report_store_questions_use_public_business_data(h, message, answer):
+    info = h.backend.business_info[1]
+    info["business"].update(address="القاهرة", phone="01012345678")
+    business_id = info["business"]["id"]
+    info["settings"] = dict(
+        businessId=business_id, deliveryEnabled=True, deliveryFee="35.00",
+        acceptsCash=True, pickupEnabled=False, returnPolicy="الاسترجاع خلال سبعة أيام.",
+    )
+    info["workingHours"] = [dict(
+        businessId=business_id, dayOfWeek="MONDAY", isOpen=True, opensAt="09:00", closesAt="17:00",
+    )]
+    result = h.ask(message)
+    assert answer in result["reply"]
+    assert result["requiresReview"] is False and result["orderCandidate"] is None
+    assert tools(h) == ["get_business_info"] and not h.model_calls
+
+
+@pytest.mark.parametrize("message", [
+    "هل عندكم ضمان لمدة سنة؟", "ينفع افتح الشحنة قبل ما ادفع؟",
+    "عندكم صفحة على انستجرام؟", "ينفع توصل الخميس؟", "بتشحنوا لانهي محافظات",
+])
+def test_report_missing_specific_policy_does_not_fall_back_to_general_delivery(h, message):
+    info = h.backend.business_info[1]
+    info["settings"] = dict(businessId=info["business"]["id"], deliveryEnabled=True, deliveryFee="35.00")
+    result = h.ask(message)
+    assert "معنديش معلومة مؤكدة" in result["reply"] and "35.00" not in result["reply"]
+    assert result["requiresReview"] is True and result["orderCandidate"] is None
+    assert tools(h) == ["get_business_info"] and not h.model_calls
+
+
 # ------------------------------------------------------------------ Layer 2: model-classified unmatched messages
 def test_unmatched_message_goes_to_the_classifier_not_to_product_search():
     h = HandmadeHarness()
@@ -89,13 +235,13 @@ def test_fuzzy_partial_typo_plural_variant_and_franco_queries_find_the_catalog_p
 
 def test_english_words_are_translated_by_the_catalog_grounded_expander():
     h = HandmadeHarness()
-    h.term_replies["Soy candle"] = ["شمعة", "شموع", "صويا"]
-    reply = h.ask("Soy candle")["reply"]
+    h.term_replies["Lavender jar"] = ["شمعة", "شموع", "لافندر"]
+    reply = h.ask("Lavender jar")["reply"]
     assert "190" in reply and "CatalogTerms" in h.model_calls and "couldn't find" not in reply
 
 
 def test_untranslatable_query_lists_what_is_in_stock_instead_of_a_dead_end(h):
-    reply = h.ask("Soy candle")["reply"]
+    reply = h.ask("blorp zzz")["reply"]
     assert "ميدالية كروشية" in reply and "سلة قش" not in reply   # sold-out items are not offered
 
 
@@ -159,3 +305,44 @@ def test_short_availability_follow_up_answers_about_the_active_product(h):
     h.ask("شنطة كروشية عباد الشمس بكام؟")
     reply = h.ask("متاح ؟")["reply"]
     assert "البيج" in reply and "متاح" in reply and "ميدالية" not in reply and "تقصد أنهي منتج" not in reply
+
+
+
+# ------------------------------------------------------------------ real-catalog bugs (variants distinguished by a code)
+@pytest.mark.parametrize("text", ["إيه المتاح عندكم؟", "ايه المتاح عندكم", "المتاح عندكم", "عندكم إيه", "المنتجات", "الكتالوج",
+                                  "بتبيعوا إيه", "what do you have", "catalog"])
+def test_general_catalog_phrases_list_in_stock_items_and_skip_sold_out_ones(text):
+    reply = HmHarness().ask(text)["reply"]
+    assert "إسورة خرز ملون هاند ميد" in reply and "شنطة كروشيه شبك صيفي" in reply
+    assert "طقم شموع هدايا معطرة" not in reply and "مش قادر أتحقق" not in reply and "تقصد أنهي" not in reply
+
+
+@pytest.mark.parametrize("follow_up", ["بكام دي؟", "عايزة واحدة", "فيه واحدة متاحة؟"])
+def test_pronoun_follow_up_after_variant_list_keeps_the_product(follow_up):
+    h = HmHarness()
+    first = h.ask("عندكم إسورة خرز ملون؟")["reply"]
+    assert first.count("إسورة خرز ملون هاند ميد") == 1 and "HM-BRACELET-BEADS-1" in first   # the list names its product
+    reply = h.ask(follow_up)["reply"]
+    assert "إسورة خرز ملون هاند ميد" in reply and "HM-BRACELET-BEADS-2" in reply
+    assert "مش قادر أتحقق" not in reply and "مش لاقي" not in reply
+
+
+@pytest.mark.parametrize("text", ["عايزة أطلب إسورة خرز ملون هاند ميد", "عايزة شنطة كروشيه شبك",
+                                  "عايزه اطلب اسورة خرز ملون الاسم ملك العنوان مدينة نصر رقمي 01000000000"])
+def test_purchase_intent_on_a_known_product_lists_variants_instead_of_failing(text):
+    result = HmHarness().ask(text)
+    assert result["intent"] == "PURCHASE_INTENT" and result["orderCandidate"] is None
+    assert "HM-" in result["reply"] and "تقصد أنهي منتج" not in result["reply"] and "لم يتم إنشاء" not in result["reply"]
+
+
+def test_requested_quantity_above_total_stock_is_called_out():
+    reply = HmHarness().ask("عايزة 100 واحدة من إسورة خرز ملون")["reply"]
+    assert "أكتر من المتاح" in reply and "100" in reply and "14" not in reply   # no stock number unless disclosure is enabled
+    assert "أكتر من المتاح" not in HmHarness().ask("عايزة 3 من إسورة خرز ملون")["reply"]
+
+
+def test_tracked_stock_limit_blocks_an_order_candidate(h):
+    product = h.backend.products[1][0]
+    result = h.ask(f"عايزة 7 من {product['name']} بيج")
+    assert "الكمية دي مش متاحة بالكامل" in result["reply"]
+    assert result["orderCandidate"] is None and result["requiresReview"] is True

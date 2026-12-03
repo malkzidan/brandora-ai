@@ -65,3 +65,60 @@ class HandmadeHarness(OfflineHarness):
 
     def product(self, no):
         return deepcopy(self.backend.products[1][no - 1])
+
+
+def hm_catalog(business=1):
+    """Eight handmade products whose variants are distinguished only by a code option (HM-BRACELET-BEADS-1 ...)."""
+    def coded(no, name, base, rows, **kw):
+        return _product(business, no, name, base, "الكود", rows, **kw)
+    return [
+        coded(1, "إسورة خرز ملون هاند ميد", "120.00", [("HM-BRACELET-BEADS-1", "120.00", 6), ("HM-BRACELET-BEADS-2", "130.00", 8)],
+              category="اكسسوارات"),
+        coded(2, "شنطة كروشيه شبك صيفي", "350.00", [("HM-BAG-MESH-1", "350.00", 5)], category="شنط"),
+        coded(3, "مكرمية حائط بوهو", "280.00", [("HM-MACRAME-WALL-1", "280.00", 4)], category="ديكور"),
+        coded(4, "طقم شموع هدايا معطرة", "200.00", [("HM-CANDLE-GIFT-1", "200.00", 0)], category="شموع"),
+        coded(5, "ميدالية كروشيه", "60.00", [("HM-KEYCHAIN-1", "60.00", 20)], category="اكسسوارات"),
+        coded(6, "سلة قش مزخرفة", "520.00", [("HM-BASKET-1", "520.00", 3)], category="ديكور"),
+        coded(7, "كوستر خشب مطرز", "90.00", [("HM-COASTER-1", "90.00", 12)], category="ديكور"),
+        coded(8, "حقيبة قماش مطبوعة", "240.00", [("HM-TOTE-1", "240.00", 7)], category="شنط"),
+    ]
+
+
+class HmHarness(HandmadeHarness):
+    def __init__(self, **patch):
+        super().__init__(**patch)
+        self.backend.products[1] = hm_catalog(1)
+
+
+def report_catalog(business=1):
+    """The eight products in the report replay export, including the fully sold-out gift set."""
+    def coded(no, name, base, rows, category=None):
+        return _product(business, no, name, base, "كود", rows, category=category)
+    return [
+        coded(1, "مكرمية بوهو قطن بعقد زخرفية", "350.00",
+              [("HM-MACRAME-BOHO-2", "350.00", 2), ("HM-MACRAME-BOHO-1", "350.00", 4)], category="ديكور"),
+        coded(2, "معلقة مكرمية حائط قطن", "450.00",
+              [("HM-MACRAME-WALL-2", "650.00", 2), ("HM-MACRAME-WALL-1", "450.00", 3)], category="ديكور"),
+        coded(3, "طقم شموع هدايا معطرة", "280.00",
+              [("HM-CANDLE-GIFT-2", "280.00", 0), ("HM-CANDLE-GIFT-1", "280.00", 0)], category="شموع"),
+        coded(4, "شمعة صويا معطرة في برطمان", "220.00",
+              [("HM-CANDLE-SOY-2", "240.00", 1), ("HM-CANDLE-SOY-1", "220.00", 7)], category="شموع"),
+        coded(5, "إسورة خرز أحجار ستايل بوهو", "180.00",
+              [("HM-BRACELET-STONE-1", "180.00", 6), ("HM-BRACELET-STONE-2", "190.00", 2)], category="اكسسوارات"),
+        coded(6, "إسورة خرز ملون هاند ميد", "120.00",
+              [("HM-BRACELET-BEADS-2", "130.00", 4), ("HM-BRACELET-BEADS-1", "120.00", 10)], category="اكسسوارات"),
+        coded(7, "شنطة كروشيه شبك صيفي", "275.00",
+              [("HM-BAG-MESH-2", "275.00", 0), ("HM-BAG-MESH-1", "275.00", 5)], category="شنط"),
+        coded(8, "شنطة كروشيه عباد الشمس", "450.00",
+              [("HM-BAG-SUNFLOWER-2", "480.00", 3), ("HM-BAG-SUNFLOWER-1", "450.00", 8)], category="شنط"),
+    ]
+
+
+class ReportHarness(HandmadeHarness):
+    """The catalog from the Brandora report replay, with public store identity configured."""
+
+    def __init__(self, **patch):
+        super().__init__(**patch)
+        self.backend.products[1] = report_catalog(1)
+        self.backend.business_info[1]["business"].update(
+            name="Brandora Test", address="Cairo, Egypt", phone="01012345678")

@@ -36,11 +36,39 @@ def test_phone_normalization(phone):
     assert _customer_slots([phone])['customerPhone'] == '201000000001'
 
 
+def test_combined_arabic_checkout_fields_preserve_their_boundaries():
+    slots = _customer_slots(["الاسم ملك والعنوان مدينة نصر ورقمي ٠١٠٠٠٠٠٠٠٠١"])
+    assert slots == {
+        "customerName": "ملك",
+        "shippingAddress": "مدينة نصر",
+        "customerPhone": "201000000001",
+        "notes": None,
+    }
+
+
 def request_payload():
     return dict(draftRevision=1, confirmationSnapshot='a' * 64,
                 items=[dict(productId=identifier(4, 10), variantId=identifier(5, 101), quantity=2)],
                 customerName='Synthetic Customer', customerPhone='201000000001',
                 shippingAddress='12 Synthetic Street Cairo', notes=None)
+
+
+def test_composed_confirmation_keeps_pending_backend_summary_without_a_write():
+    harness = OfflineHarness()
+    product = harness.backend.products[1][0]
+    variant = product["variants"][0]
+    payload = request_payload()
+    revision = payload.pop("draftRevision")
+    payload["items"] = [dict(productId=product["id"], variantId=variant["id"], quantity=1,
+                             productName=product["name"], variantLabel="", unitPrice=variant["effectivePrice"])]
+    draft = OrderDraft.model_validate({**payload, "stage": "CONFIRMING", "revision": revision})
+    harness.history_patch = lambda page, _: page.update(orderDraft=draft.model_dump(mode="json"))
+    response = harness.send(harness.body("ايوه اكد"))
+    assert response.status_code == 200
+    checked = response.json()
+    assert "«أكد»" in checked["reply"]
+    assert "orderDraft" not in checked and "confirmedOrder" not in checked
+    assert not any(call["tool"] == "confirm_customer_order" for call in harness.calls)
 
 
 def test_prices_are_serialized_as_two_decimal_strings_and_revision_starts_at_one():
